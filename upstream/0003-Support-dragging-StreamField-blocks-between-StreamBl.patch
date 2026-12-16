@@ -9,15 +9,17 @@ All the sequences of a form now share a Sortable group. A sequence accepts a blo
 See #8339 and #9757.
 ---
  CHANGELOG.txt                                 |   1 +
- client/src/components/CommentApp/main.test.ts |  68 ++++
+ client/src/components/CommentApp/main.test.ts |  68 +++
  client/src/components/CommentApp/main.tsx     |  35 ++
  .../components/CommentApp/selectors/index.ts  |  13 +
  .../components/StreamField/StreamField.scss   |   1 +
- .../StreamField/blocks/BaseSequenceBlock.js   | 255 +++++++++++++-
- .../blocks/BaseSequenceBlock.test.js          | 326 ++++++++++++++++++
- .../StreamField/blocks/compatibility.js       | 101 ++++++
- .../StreamField/blocks/compatibility.test.js  | 136 ++++++++
- .../scss/components/c-sf-drop-zone.scss       |  24 ++
+ .../StreamField/blocks/BaseSequenceBlock.js   | 286 +++++++++++-
+ .../blocks/BaseSequenceBlock.test.js          | 413 ++++++++++++++++++
+ .../StreamField/blocks/compatibility.js       | 101 +++++
+ .../StreamField/blocks/compatibility.test.js  | 136 ++++++
+ .../scss/components/c-sf-drop-zone.scss       |  33 ++
+ client/src/entrypoints/admin/comments.js      |   6 +-
+ client/src/entrypoints/admin/comments.test.js |  57 +++
  docs/releases/8.2.md                          |   4 +
  docs/topics/streamfield.md                    |  32 ++
  wagtail/blocks/base.py                        |   8 +
@@ -30,8 +32,8 @@ See #8339 and #9757.
  wagtail/contrib/typed_table_block/blocks.py   |   1 +
  wagtail/contrib/typed_table_block/tests.py    |   1 +
  wagtail/snippets/tests/test_chooser_block.py  |   2 +
- wagtail/tests/test_blocks.py                  |  40 +++
- 23 files changed, 1048 insertions(+), 6 deletions(-)
+ wagtail/tests/test_blocks.py                  |  40 ++
+ 25 files changed, 1237 insertions(+), 7 deletions(-)
  create mode 100644 client/src/components/CommentApp/main.test.ts
  create mode 100644 client/src/components/StreamField/blocks/BaseSequenceBlock.test.js
  create mode 100644 client/src/components/StreamField/blocks/compatibility.js
@@ -212,7 +214,7 @@ index 784db5d..baedd72 100644
  .c-sf-block__title {
    @apply w-help-text;
 diff --git a/client/src/components/StreamField/blocks/BaseSequenceBlock.js b/client/src/components/StreamField/blocks/BaseSequenceBlock.js
-index f47ecd3..5a4a79c 100644
+index f47ecd3..c92eb6f 100644
 --- a/client/src/components/StreamField/blocks/BaseSequenceBlock.js
 +++ b/client/src/components/StreamField/blocks/BaseSequenceBlock.js
 @@ -2,6 +2,7 @@
@@ -223,9 +225,11 @@ index f47ecd3..5a4a79c 100644
  import Sortable from 'sortablejs';
  import { v4 as uuidv4 } from 'uuid';
  import {
-@@ -19,6 +20,13 @@ import {
+@@ -18,7 +19,15 @@ import {
+   MoveUpButton,
  } from './ActionButtons';
  import { CollapsiblePanel } from './CollapsiblePanel';
++import { FieldBlock } from './FieldBlock';
  import { StructBlockDefinition } from './StructBlock';
 +import { isCompatible } from './compatibility';
 +
@@ -237,7 +241,7 @@ index f47ecd3..5a4a79c 100644
  
  export class BaseSequenceChild extends EventTarget {
    constructor(
-@@ -303,6 +311,67 @@ export class BaseInsertionControl {
+@@ -303,6 +312,80 @@ export class BaseInsertionControl {
    }
  }
  
@@ -266,6 +270,16 @@ index f47ecd3..5a4a79c 100644
 +    : null;
 +};
 +
++/** Whether all the fields of a block have a widget: they have none if it failed to render. */
++const isRendered = (block) => {
++  if (block instanceof FieldBlock) return !!block.widget;
++  const blocks =
++    block.children?.map((child) => child.block) ||
++    block.rows?.flatMap((row) => row.blocks) ||
++    Object.values(block.childBlocks || {});
++  return blocks.every(isRendered);
++};
++
 +/** Show whether dropping the block now would leave it where it was. */
 +const setCancelled = (isCancelled) => {
 +  dragged.isCancelled = isCancelled;
@@ -273,7 +287,7 @@ index f47ecd3..5a4a79c 100644
 +};
 +
 +/**
-+ * While dragging, keep track of whether the pointer left the sequence the block was moved to,
++ * While dragging, keep track of whether the pointer is in a sequence that refuses the block,
 + * and expand a collapsed block when it rests on it, if the dragged block has a place inside.
 + */
 +const trackPointer = ({ clientX, clientY }) => {
@@ -282,10 +296,13 @@ index f47ecd3..5a4a79c 100644
 +  Object.assign(dragged, { clientX, clientY });
 +  const { child } = dragged;
 +  const over = document.elementFromPoint(clientX, clientY);
-+  const sequenceElement = child.element.parentElement;
++  let sequenceElement = over;
++  while (sequenceElement && !sequences.has(sequenceElement)) {
++    sequenceElement = sequenceElement.parentElement;
++  }
 +  setCancelled(
-+    sequenceElement !== child.sequence.sequenceContainer.get(0) &&
-+      !sequenceElement.contains(over),
++    child.element.parentElement !== child.sequence.sequenceContainer.get(0) &&
++      !sequenceElement?.classList.contains('c-sf-drop-zone'),
 +  );
 +
 +  const panel = over?.closest('[data-panel]');
@@ -305,7 +322,7 @@ index f47ecd3..5a4a79c 100644
  export class BaseSequenceBlock {
    /* eslint-disable @typescript-eslint/no-unused-vars */
    _createChild(
-@@ -473,16 +542,60 @@ export class BaseSequenceBlock {
+@@ -473,16 +556,76 @@ export class BaseSequenceBlock {
    }
  
    initDragNDrop() {
@@ -335,14 +352,30 @@ index f47ecd3..5a4a79c 100644
 +        document.addEventListener('dragover', trackPointer, true);
 +        document.addEventListener('pointermove', trackPointer, true);
 +      },
-+      onMove: ({ related, willInsertAfter }, { clientY }) => {
++      onMove: (
++        { to, dragged: element, related, willInsertAfter },
++        { clientX, clientY },
++      ) => {
++        // The page shifts when a tall block moves: that alone must not change its sequence.
++        const { changedAt } = dragged;
++        if (
++          changedAt &&
++          to !== element.parentElement &&
++          Math.hypot(clientX - changedAt.clientX, clientY - changedAt.clientY) <
++            5
++        ) {
++          return false;
++        }
 +        // Leave room to reach the places inside a block: only swap when almost past it.
 +        if (!related.querySelector('.c-sf-drop-zone')) return true;
 +        const { top, height } = related.getBoundingClientRect();
 +        const position = (clientY - top) / height;
 +        return willInsertAfter ? position > 0.75 : position < 0.25;
 +      },
-+      onChange: () => setCancelled(false),
++      onChange: ({ originalEvent }) => {
++        dragged.changedAt = originalEvent;
++        setCancelled(false);
++      },
 +      onEnd: ({ to, newDraggableIndex, originalEvent }) => {
 +        const { child, blockDefs, isCancelled, hovered } = dragged;
 +        // Not a "drop" if the user pressed Escape or left the window.
@@ -372,7 +405,7 @@ index f47ecd3..5a4a79c 100644
          }
        },
        setData: (dataTransfer) => {
-@@ -491,6 +604,136 @@ export class BaseSequenceBlock {
+@@ -491,6 +634,137 @@ export class BaseSequenceBlock {
      });
    }
  
@@ -465,16 +498,17 @@ index f47ecd3..5a4a79c 100644
 +    let newChild;
 +    try {
 +      newChild = this._insert(blockDef, state, id, index, { collapsed });
-+      // Fields that failed to render have no state.
-+      newChild.block.getState();
++      if (!isRendered(newChild.block)) {
++        throw new Error('The block failed to render.');
++      }
 +    } catch (error) {
 +      this._undoInsert(index, newChild, elements);
++      placeholder.replaceWith(child.element);
 +      if (hasComments)
 +        commentApp.moveContentPath(newContentPath, oldContentPath);
 +      throw error;
-+    } finally {
-+      placeholder.replaceWith(child.element);
 +    }
++    placeholder.replaceWith(child.element);
 +
 +    child.sequence.deleteBlock(child.index);
 +    // Unmount the editors of the original, which would still handle its comments.
@@ -511,12 +545,13 @@ index f47ecd3..5a4a79c 100644
      const inserterToMove = this.inserters[oldIndex];
 diff --git a/client/src/components/StreamField/blocks/BaseSequenceBlock.test.js b/client/src/components/StreamField/blocks/BaseSequenceBlock.test.js
 new file mode 100644
-index 0000000..ff045b1
+index 0000000..fdfa87d
 --- /dev/null
 +++ b/client/src/components/StreamField/blocks/BaseSequenceBlock.test.js
-@@ -0,0 +1,326 @@
-+/* eslint-disable no-underscore-dangle */
+@@ -0,0 +1,413 @@
 +import $ from 'jquery';
++import ReactDOM from 'react-dom';
++/* eslint-disable no-underscore-dangle */
 +import { FieldBlockDefinition } from './FieldBlock';
 +import { ListBlockDefinition } from './ListBlock';
 +import { StreamBlockDefinition } from './StreamBlock';
@@ -760,6 +795,92 @@ index 0000000..ff045b1
 +    expect(source.getState()).toEqual([
 +      { type: 'text', id: '2', value: 'two' },
 +    ]);
++  });
++
++  it('should move a block whose widget is not ready yet', () => {
++    const source = stream('a', [field('text')], [item('1')]);
++    const blockDef = field('text');
++    const target = stream('b', [blockDef], []);
++    const { render: originalRender } = blockDef.widget;
++    blockDef.widget.render = (...args) => {
++      const widget = originalRender.apply(blockDef.widget, args);
++      widget.getState = () => {
++        throw new Error('loading');
++      };
++      return widget;
++    };
++    target.receiveBlock(source.children[0], 0);
++    expect(ids(target)).toEqual(['1']);
++  });
++
++  it('should give an id to a block without one', () => {
++    const source = stream('a', [field('text')], [item('')]);
++    const target = stream('b', [field('text')], []);
++    target.receiveBlock(source.children[0], 0);
++    expect(ids(target)[0]).toBeTruthy();
++  });
++
++  it('should take the original out while creating the new block', () => {
++    const source = stream('a', [field('text')], [item('1')]);
++    const blockDef = field('text');
++    const target = stream('b', [blockDef], []);
++    const { element } = source.children[0];
++    const { render: originalRender } = blockDef;
++    let isConnected;
++    blockDef.render = (...args) => {
++      isConnected = element.isConnected;
++      return originalRender.apply(blockDef, args);
++    };
++    target.receiveBlock(source.children[0], 0);
++    expect(isConnected).toBe(false);
++    expect(element.isConnected).toBe(true);
++  });
++
++  it('should unmount the rich text editors of the original', () => {
++    const source = stream('a', [field('text')], [item('1')]);
++    const target = stream('b', [field('text')], []);
++    const wrapper = document.createElement('div');
++    wrapper.setAttribute('data-draftail-editor-wrapper', '');
++    source.children[0].element.append(wrapper);
++    const unmount = jest.spyOn(ReactDOM, 'unmountComponentAtNode');
++    target.receiveBlock(source.children[0], 0);
++    expect(unmount).toHaveBeenCalledWith(wrapper);
++    unmount.mockRestore();
++  });
++
++  it('should leave room inside a block, and ignore a shift of the page', () => {
++    const source = stream('a', [field('text')], [item('1')]);
++    const target = stream('b', [field('text')], []);
++    const { onStart, onMove, onChange, onEnd } = source.sortable.options;
++    const { element } = source.children[0];
++    const [from, to] = [source, target].map((sequence) =>
++      sequence.sequenceContainer.get(0),
++    );
++    const related = document.createElement('div');
++    related.getBoundingClientRect = () => ({ top: 0, height: 100 });
++    const move = (clientY, willInsertAfter, sequence = from) =>
++      onMove(
++        { to: sequence, dragged: element, related, willInsertAfter },
++        { clientX: 0, clientY },
++      );
++
++    onStart({ item: element });
++    expect(move(50, true)).toBe(true);
++    related.innerHTML = '<div class="c-sf-drop-zone"></div>';
++    expect([70, 80].map((y) => move(y, true))).toEqual([false, true]);
++    expect([30, 20].map((y) => move(y, false))).toEqual([false, true]);
++
++    onChange({ originalEvent: { clientX: 0, clientY: 80 } });
++    expect(move(82, true, to)).toBe(false);
++    expect(move(82, true)).toBe(true);
++    expect(move(90, true, to)).toBe(true);
++
++    const remove = jest.spyOn(document, 'removeEventListener');
++    onEnd({ to: from, newDraggableIndex: 0 });
++    expect(remove.mock.calls.map(([name]) => name)).toEqual(
++      expect.arrayContaining(['dragover', 'pointermove']),
++    );
++    remove.mockRestore();
 +  });
 +
 +  it('should not guess the type of a ListBlock item', () => {
@@ -1092,27 +1213,36 @@ index 0000000..f424dfb
 +});
 diff --git a/client/src/components/StreamField/scss/components/c-sf-drop-zone.scss b/client/src/components/StreamField/scss/components/c-sf-drop-zone.scss
 new file mode 100644
-index 0000000..5159a28
+index 0000000..43595fc
 --- /dev/null
 +++ b/client/src/components/StreamField/scss/components/c-sf-drop-zone.scss
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,33 @@
 +// While dragging a block: the sequences that accept it…
 +.c-sf-drop-zone,
 +// …and the collapsed blocks that have one inside, which expand on hover.
-+.w-panel:has(> [hidden] .c-sf-drop-zone) > .w-panel__header {
++.w-panel:has(> [hidden] .c-sf-drop-zone) {
 +  outline: 1px dashed theme('colors.border-button-outline-default');
++  outline-offset: theme('spacing[0.5]');
 +  border-radius: theme('borderRadius.sm');
 +}
 +
++.w-panel:has(> [hidden] .c-sf-drop-zone) {
++  outline-offset: 0;
++}
++
 +// The sequence that the block is over.
-+.c-sf-drop-zone:has(> .sortable-ghost) {
++.c-sf-drop-zone:has(> .sortable-ghost:not(.c-sf-drop-cancelled)) {
 +  outline-style: solid;
 +}
 +
 +// The dragged block, where it will land.
 +.c-sf-drop-zone > .sortable-ghost {
 +  outline: 2px solid theme('colors.border-button-outline-default');
-+  background-color: theme('colors.surface-button-outline-hover');
++  background-color: color-mix(
++    in srgb,
++    theme('colors.border-button-outline-default') 15%,
++    transparent
++  );
 +  border-radius: theme('borderRadius.sm');
 +}
 +
@@ -1120,6 +1250,103 @@ index 0000000..5159a28
 +.c-sf-drop-cancelled {
 +  opacity: 0.4;
 +}
+diff --git a/client/src/entrypoints/admin/comments.js b/client/src/entrypoints/admin/comments.js
+index 2e6adf3..114efdb 100644
+--- a/client/src/entrypoints/admin/comments.js
++++ b/client/src/entrypoints/admin/comments.js
+@@ -67,6 +67,7 @@ window.comments = (() => {
+       const selectComment = commentApp.utils.selectCommentFactory(localId);
+       const store = commentApp.store;
+       const initialState = store.getState();
++      const contentpath = selectComment(initialState)?.contentpath;
+       let focused = selectFocused(initialState) === localId;
+       if (focused) {
+         this.onFocus();
+@@ -75,7 +76,8 @@ window.comments = (() => {
+       this.unsubscribe = store.subscribe(() => {
+         const state = store.getState();
+         const comment = selectComment(state);
+-        if (!comment) {
++        // The comment was deleted, or moved along with its block
++        if (comment?.contentpath !== contentpath) {
+           this.onDelete();
+         }
+         const nowFocused = selectFocused(state) === localId;
+@@ -172,6 +174,8 @@ window.comments = (() => {
+         commentApp.utils.selectCommentsForContentPathFactory(this.contentpath);
+       let currentComments = selectCommentsForContentPath(initialState);
+       const unsubscribeWidget = commentApp.store.subscribe(() => {
++        // The field was removed from the page: leave its comments to the one that replaces it
++        if (!this.commentAdditionNode.isConnected) return;
+         const state = commentApp.store.getState();
+         const newComments = selectCommentsForContentPath(state);
+         const commentsChanged = currentComments !== newComments;
+diff --git a/client/src/entrypoints/admin/comments.test.js b/client/src/entrypoints/admin/comments.test.js
+index c6155d0..5deae66 100644
+--- a/client/src/entrypoints/admin/comments.test.js
++++ b/client/src/entrypoints/admin/comments.test.js
+@@ -4,4 +4,61 @@ describe('comments', () => {
+   it('exposes module as global', () => {
+     expect(window.comments).toBeDefined();
+   });
++
++  describe('annotations of a field', () => {
++    const addField = (contentpath) => {
++      const field = document.createElement('div');
++      field.dataset.contentpath = contentpath;
++      field.innerHTML = '<button type="button"></button>';
++      document.body.append(field);
++      window.comments.initAddCommentButton(field.querySelector('button'));
++      return field;
++    };
++    const getIcons = (field) => field.querySelectorAll('.icon').length;
++    const { commentApp } = window.comments;
++    const load = (contentpath) =>
++      commentApp.updateData({
++        comments: [
++          {
++            pk: 1,
++            user: 1,
++            text: 'Hi',
++            contentpath,
++            position: '',
++            replies: [],
++            created_at: '2026-01-01T00:00:00Z',
++            deleted: false,
++            resolved: false,
++          },
++        ],
++        user: 1,
++        authors: {},
++      });
++
++    beforeEach(() => {
++      document.body.innerHTML =
++        '<button id="comment-icon" class="icon"></button>';
++    });
++
++    it('should follow a comment that moves to another field', () => {
++      const [source, target] = [addField('a'), addField('b')];
++      load('a');
++      expect([source, target].map(getIcons)).toEqual([1, 0]);
++      commentApp.moveContentPath('a', 'b');
++      expect([source, target].map(getIcons)).toEqual([0, 1]);
++      commentApp.moveContentPath('b', 'a');
++      expect([source, target].map(getIcons)).toEqual([1, 0]);
++    });
++
++    it('should leave the comments of a removed field to its replacement', () => {
++      addField('c').remove();
++      const replacement = addField('c');
++      load('c');
++      expect(getIcons(replacement)).toBe(1);
++      const [{ annotation }] = [
++        ...commentApp.store.getState().comments.comments.values(),
++      ];
++      expect(annotation.getAnchorNode()).toBe(replacement);
++    });
++  });
+ });
 diff --git a/docs/releases/8.2.md b/docs/releases/8.2.md
 index 3e8019b..2bd4603 100644
 --- a/docs/releases/8.2.md

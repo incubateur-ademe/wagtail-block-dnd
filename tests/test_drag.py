@@ -296,6 +296,28 @@ def test_comment_stays_anchored_after_moving_back(open_editor):
     assert icon.count() == count
     editor.drag("v1", editor.container("body", "m1", "columns"), 0)
     assert icon.count() == count
+    # Autosave loads all the comments again, and the fields find theirs.
+    editor.page.evaluate(
+        """() => {
+            const { commentApp } = window.comments;
+            const { comments } = commentApp.store.getState().comments;
+            commentApp.updateData({
+                comments: [...comments.values()].map((comment) => ({
+                    pk: comment.remoteId, user: comment.author.id, text: comment.text,
+                    contentpath: comment.contentpath, position: "", replies: [],
+                    created_at: "2026-01-01T00:00:00Z", deleted: false, resolved: false,
+                })),
+                user: comments.values().next().value.author.id,
+                authors: {},
+            });
+        }"""
+    )
+    assert icon.count() >= 1
+    assert editor.page.evaluate(
+        """() => [...window.comments.commentApp.store.getState().comments.comments.values()]
+            .every(({ annotation }) => annotation.getAnchorNode().isConnected
+                && annotation.node.isConnected)"""
+    )
 
 
 def test_choice_missing_from_the_target_is_not_erased(open_editor):
@@ -353,6 +375,69 @@ def test_block_is_kept_when_it_cannot_be_created(open_editor):
     assert block_id == "p1"
     assert "Kept" in text
     assert value["columns"] == []
+
+
+def test_comment_has_one_icon_when_the_block_cannot_be_created(open_editor):
+    card = {"type": "card", "id": "v1", "value": {"title": "Card", "text": ""}}
+    editor = open_editor(
+        ArticlePage, body=[multicolumns("m1", card), multicolumns("m2")]
+    )
+    Comment.objects.create(
+        page=editor.instance,
+        user=get_user_model().objects.get(),
+        text="Hi",
+        contentpath="body.m1.columns.v1.title",
+    )
+    editor.instance.save_revision()
+    editor.page.reload()
+    editor.page.wait_for_selector("[data-streamfield-child]")
+    icon = editor.block("v1").locator(
+        "[data-annotation], .w-field__comment-button--focus"
+    )
+    count = icon.count()
+    columns = editor.container("body", "m2", "columns")
+    before = columns.evaluate("element => element.children.length")
+    editor.page.evaluate(
+        """() => {
+            window.draftail.DraftailRichTextArea.prototype.render = () => {
+                throw new Error("broken widget");
+            };
+        }"""
+    )
+    editor.drag("v1", columns, 0)
+    assert len(editor.problems) == 1
+    editor.problems.clear()
+    assert icon.count() == count
+    assert columns.evaluate("element => element.children.length") == before
+
+
+def test_editors_of_the_original_are_unmounted(open_editor):
+    editor = open_editor(ArticlePage, body=[paragraph("p1"), multicolumns("m1")])
+    wrapper = editor.block("p1").locator("[data-draftail-editor-wrapper]")
+    original = wrapper.element_handle()
+    is_mounted = "element => !!element._reactRootContainer"
+    assert original.evaluate(is_mounted)
+    editor.drag("p1", editor.container("body", "m1", "columns"), 0)
+    assert not original.evaluate(is_mounted)
+    assert wrapper.evaluate(is_mounted)
+
+
+def test_not_cancelled_inside_a_place_that_accepts_the_block(open_editor):
+    """Between two accepting lists, e.g. over the label of the columns."""
+    text = {"type": "text", "id": "t1", "value": "<p>Text</p>"}
+    editor = open_editor(ArticlePage, body=[paragraph("p1"), multicolumns("m1", text)])
+    columns = editor.container("body", "m1", "columns")
+    editor.grab("p1")
+    assert editor.hover(columns, 1)
+    box = columns.bounding_box()
+    editor.page.mouse.move(box["x"] + 200, box["y"] - 8)
+    editor.page.mouse.move(box["x"] + 201, box["y"] - 8)
+    assert editor.ghost_position(columns) is not None
+    assert editor.page.locator(".c-sf-drop-cancelled").count() == 0
+    editor.page.mouse.move(5, 5)
+    editor.page.mouse.move(6, 5)
+    assert editor.page.locator(".c-sf-drop-cancelled").count() == 1
+    editor.drop()
 
 
 def test_escape_leaves_the_block_in_its_parent(open_editor):

@@ -6,7 +6,7 @@
  * `matchLabels` below is still needed.
  */
 (() => {
-  const { StreamBlock } = window.wagtailStreamField.blocks;
+  const { FieldBlock, StreamBlock } = window.wagtailStreamField.blocks;
   // BaseSequenceBlock, which Wagtail does not expose: the parent of StreamBlock and ListBlock.
   const proto = Object.getPrototypeOf(StreamBlock.prototype);
   if (proto.wagtailBlockDnd) return;
@@ -145,7 +145,9 @@
       selectCommentsUnderContentPath(
         commentApp.store.getState(),
         oldContentPath,
-      ).forEach(({ contentpath, localId }) => {
+      ).forEach(({ annotation, contentpath, localId }) => {
+        // Remove the icon of the field that the comment leaves.
+        annotation?.onDelete?.();
         commentApp.store.dispatch({
           type: 'update-comment',
           commentId: localId,
@@ -172,6 +174,27 @@
           (isSameField || (!!author && author.id === state.settings.user?.id)),
       );
     };
+
+    /** Once a field is removed from the page, leave its comments to the one that replaces it. */
+    const ignoreRemovedFields = () => {
+      if (!window.comments) return;
+      const { commentApp, initAddCommentButton } = window.comments;
+      window.comments.initAddCommentButton = (button) => {
+        const { store } = commentApp;
+        const { subscribe } = store;
+        store.subscribe = (listener) =>
+          subscribe(() => {
+            if (button.isConnected) listener();
+          });
+        try {
+          initAddCommentButton(button);
+        } finally {
+          store.subscribe = subscribe;
+        }
+      };
+    };
+    if (window.comments || document.readyState !== 'loading') ignoreRemovedFields();
+    else document.addEventListener('DOMContentLoaded', ignoreRemovedFields);
 
     /* ── DraftailRichTextArea ─────────────────────────────────────────────────── */
 
@@ -235,6 +258,16 @@
         : null;
     };
 
+    /** Whether all the fields of a block have a widget: they have none if it failed to render. */
+    const isRendered = (block) => {
+      if (block instanceof FieldBlock) return !!block.widget;
+      const blocks =
+        block.children?.map((child) => child.block) ||
+        block.rows?.flatMap((row) => row.blocks) ||
+        Object.values(block.childBlocks || {});
+      return blocks.every(isRendered);
+    };
+
     /** Show whether dropping the block now would leave it where it was. */
     const setCancelled = (isCancelled) => {
       dragged.isCancelled = isCancelled;
@@ -242,7 +275,7 @@
     };
 
     /**
-     * While dragging, keep track of whether the pointer left the sequence the block was moved to,
+     * While dragging, keep track of whether the pointer is in a sequence that refuses the block,
      * and expand a collapsed block when it rests on it, if the dragged block has a place inside.
      */
     const trackPointer = ({ clientX, clientY }) => {
@@ -251,10 +284,14 @@
       Object.assign(dragged, { clientX, clientY });
       const { child } = dragged;
       const over = document.elementFromPoint(clientX, clientY);
-      const sequenceElement = child.element.parentElement;
+      let sequenceElement = over;
+      while (sequenceElement && !sequences.has(sequenceElement)) {
+        sequenceElement = sequenceElement.parentElement;
+      }
       setCancelled(
-        sequenceElement !== child.sequence.sequenceContainer.get(0) &&
-          !sequenceElement.contains(over),
+        child.element.parentElement !==
+          child.sequence.sequenceContainer.get(0) &&
+          !sequenceElement?.classList.contains('c-sf-drop-zone'),
       );
 
       const panel = over?.closest('[data-panel]');
@@ -297,14 +334,32 @@
             document.addEventListener('dragover', trackPointer, true);
             document.addEventListener('pointermove', trackPointer, true);
           },
-          onMove: ({ related, willInsertAfter }, { clientY }) => {
+          onMove: (
+            { to, dragged: element, related, willInsertAfter },
+            { clientX, clientY },
+          ) => {
+            // The page shifts when a tall block moves: that alone must not change its sequence.
+            const { changedAt } = dragged;
+            if (
+              changedAt &&
+              to !== element.parentElement &&
+              Math.hypot(
+                clientX - changedAt.clientX,
+                clientY - changedAt.clientY,
+              ) < 5
+            ) {
+              return false;
+            }
             // Leave room to reach the places inside a block: only swap when almost past it.
             if (!related.querySelector('.c-sf-drop-zone')) return true;
             const { top, height } = related.getBoundingClientRect();
             const position = (clientY - top) / height;
             return willInsertAfter ? position > 0.75 : position < 0.25;
           },
-          onChange: () => setCancelled(false),
+          onChange: ({ originalEvent }) => {
+            dragged.changedAt = originalEvent;
+            setCancelled(false);
+          },
           onEnd: ({ to, newDraggableIndex, originalEvent }) => {
             const { child, blockDefs, isCancelled, hovered } = dragged;
             // Not a "drop" if the user pressed Escape or left the window.
@@ -426,15 +481,16 @@
         let newChild;
         try {
           newChild = this._insert(blockDef, state, id, index, { collapsed });
-          // Fields that failed to render have no state.
-          newChild.block.getState();
+          if (!isRendered(newChild.block)) {
+            throw new Error('The block failed to render.');
+          }
         } catch (error) {
           this._undoInsert(index, newChild, elements);
+          placeholder.replaceWith(child.element);
           if (hasComments) moveContentPath(commentApp, newContentPath, oldContentPath);
           throw error;
-        } finally {
-          placeholder.replaceWith(child.element);
         }
+        placeholder.replaceWith(child.element);
 
         child.sequence.deleteBlock(child.index);
         // Unmount the editors of the original, which would still handle its comments.

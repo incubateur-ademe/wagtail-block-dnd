@@ -7,15 +7,16 @@ works with any Wagtail site.
 Wagtail only lets a block move among its siblings
 ([wagtail/wagtail#8339](https://github.com/wagtail/wagtail/issues/8339)). With this package,
 the same handle moves a paragraph of the page body into a column, a card out of a grid, or a
-button from the hero to the body:
+button from the hero to a list of buttons in the body:
 
 - the places that accept the block are outlined, as well as the collapsed blocks that have one
   inside;
 - blocks make room as you drag, as they already do among siblings;
 - resting on a collapsed block for half a second opens it;
 - comments follow the block, and so does its id;
-- pressing <kbd>Esc</kbd>, or moving on to a place that does not accept the block, leaves it in
-  its parent: it fades to show it.
+- pressing <kbd>Esc</kbd> leaves the block in its parent. So does dropping it over a place that
+  does not accept it: it fades to show it. Among its siblings, it keeps its new position, as in
+  Wagtail.
 
 It is a backport of a change written for Wagtail itself, see [upstream/](upstream/README.md).
 
@@ -68,6 +69,9 @@ No migration, no setting. Requires Wagtail 7.4 or later.
   running at that moment. Save before leaving the page.
 - There is no keyboard equivalent for moving a block to another parent yet. Wagtail's "Move
   up" and "Move down" buttons still work among siblings.
+- With touch, the page does not scroll by itself while dragging, as in Wagtail.
+- When a tall open block moves, the blocks around it shift: check the highlighted place before
+  dropping it, or collapse it first.
 - Validation errors shown on a block disappear when it moves, until the next save.
 
 ## How it hooks into Wagtail
