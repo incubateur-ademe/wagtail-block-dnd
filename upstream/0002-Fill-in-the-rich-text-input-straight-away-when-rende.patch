@@ -1,0 +1,154 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fabien Le Frapper <contact@fabienlefrapper.me>
+Date: Wed, 16 Dec 2026 21:52:52 +0100
+Subject: [PATCH] Fill in the rich text input straight away when rendering from
+ an EditorState
+
+When duplicating or splitting a StreamField block, the input of the new editor held 'null' until its first save, 250 ms later. Saving the page in the meantime lost the text, and a collapsed duplicate had no title.
+---
+ CHANGELOG.txt                                 |  1 +
+ client/src/components/Draftail/index.js       | 35 ++++++++++++++++---
+ client/src/entrypoints/admin/draftail.test.js | 31 ++++++++++++++++
+ docs/releases/8.2.md                          |  1 +
+ 4 files changed, 63 insertions(+), 5 deletions(-)
+
+diff --git a/CHANGELOG.txt b/CHANGELOG.txt
+index fec7ca4..cd8f5d6 100644
+--- a/CHANGELOG.txt
++++ b/CHANGELOG.txt
+@@ -17,6 +17,7 @@ Changelog
+  * Fix: Fix API v3 `whoami` endpoint failing for users with a non-string username (Muzaffarhusain Turak)
+  * Fix: Prevent formula injection in XLSX export headings (Dishan Sarkar)
+  * Fix: Fix dragging StreamField blocks after another block has been deleted (Fabien Le Frapper)
++ * Fix: Prevent rich text from being lost when saving immediately after duplicating or splitting a StreamField block (Fabien Le Frapper)
+  * Docs: Add documentation for deploying with Docker (Anshu Raj Bisoyi)
+  * Docs: Add guidelines on bug reports found through automated scanning (Matt Westcott)
+  * Docs: Document behaviour of `WAGTAILSIMPLETRANSLATION_SYNC_PAGE_TREE` under limited permissions (Matt Westcott)
+diff --git a/client/src/components/Draftail/index.js b/client/src/components/Draftail/index.js
+index 0817ed9..0042b1e 100644
+--- a/client/src/components/Draftail/index.js
++++ b/client/src/components/Draftail/index.js
+@@ -1,3 +1,4 @@
++import { EditorState } from 'draft-js';
+ import {
+   BlockToolbar,
+   CommandPalette,
+@@ -5,7 +6,9 @@ import {
+   DraftailEditor,
+   InlineToolbar,
+   MetaToolbar,
++  serialiseEditorStateToRaw,
+ } from 'draftail';
++import { filterInlineStyles } from 'draftjs-filters';
+ import React from 'react';
+ import ReactDOM from 'react-dom';
+ import { Provider } from 'react-redux';
+@@ -459,10 +462,13 @@ class DraftailRichTextArea {
+     if (typeof options?.attributes === 'object') {
+       setAttrs(input, options.attributes);
+     }
+-    // If the initialState is an EditorState, rather than serialized rawContentState, it's
+-    // easier for us to initialize the widget blank and then setState to the correct state
+-    const initialiseBlank = !!initialState.getCurrentContent;
+-    input.value = initialiseBlank ? 'null' : initialState;
++    // The initialState can be an EditorState, rather than serialized rawContentState.
++    // The editor only updates the input after a delay: fill it in straight away, so the
++    // content isn't lost if the form is saved in the meantime.
++    const isEditorState = !!initialState.getCurrentContent;
++    input.value = isEditorState
++      ? this.serialiseEditorState(initialState)
++      : initialState;
+     container.appendChild(input);
+ 
+     const boundDraftail = new BoundDraftailWidget(
+@@ -472,13 +478,32 @@ class DraftailRichTextArea {
+       true, // shouldInitEditor
+     );
+ 
+-    if (initialiseBlank) {
++    if (isEditorState) {
+       boundDraftail.setState(initialState);
+     }
+ 
+     return boundDraftail;
+   }
+ 
++  /**
++   * Serialise an EditorState the way the editor does when saving: without the inline
++   * styles that aren't formats of this widget, such as those that display comments.
++   */
++  serialiseEditorState(editorState) {
++    const inlineStyles = (this.options.inlineStyles || []).map(
++      ({ type }) => type,
++    );
++    const content = filterInlineStyles(
++      inlineStyles,
++      editorState.getCurrentContent(),
++    );
++    return JSON.stringify(
++      serialiseEditorStateToRaw(
++        EditorState.push(editorState, content, 'change-inline-style'),
++      ),
++    );
++  }
++
+   getByName(name, container) {
+     const selector = `input[name="${name}"]`;
+     let input;
+diff --git a/client/src/entrypoints/admin/draftail.test.js b/client/src/entrypoints/admin/draftail.test.js
+index 19bdfe2..6c3f72a 100644
+--- a/client/src/entrypoints/admin/draftail.test.js
++++ b/client/src/entrypoints/admin/draftail.test.js
+@@ -343,6 +343,37 @@ describe('DraftailRichTextArea', () => {
+     expect(retrievedState).toStrictEqual(NEW_STATE);
+   });
+ 
++  test('rendering from an EditorState fills in the input straight away', () => {
++    document.body.innerHTML = '<div id="container"></div>';
++    const { text, ...block } = TEST_RAW.blocks[0];
++    const state = createEditorStateFromRaw({
++      ...TEST_RAW,
++      blocks: [
++        {
++          ...block,
++          text,
++          // Comments are displayed as inline styles, which must not be saved.
++          inlineStyleRanges: [{ offset: 0, length: 1, style: 'COMMENT-1' }],
++        },
++      ],
++    });
++    const widget = new window.draftail.DraftailRichTextArea({
++      entityTypes: [],
++      inlineStyles: [],
++    }).render(
++      document.getElementById('container'),
++      'the-name',
++      'the-id',
++      state,
++      new Map(),
++    );
++
++    const [saved] = JSON.parse(widget.getValue()).blocks;
++    expect(saved.text).toBe(text);
++    expect(saved.inlineStyleRanges).toEqual([]);
++    expect(widget.getTextLabel()).toBe(text);
++  });
++
+   test('setInvalid() sets aria-invalid attribute', () => {
+     boundWidget.setInvalid(true);
+     expect(inputElement.getAttribute('aria-invalid')).toBe('true');
+diff --git a/docs/releases/8.2.md b/docs/releases/8.2.md
+index 2247952..3e8019b 100644
+--- a/docs/releases/8.2.md
++++ b/docs/releases/8.2.md
+@@ -32,6 +32,7 @@ Pages now define a "choose" permission, specifying which pages are available for
+  * Fix API v3 `whoami` endpoint failing for users with a non-string username (Muzaffarhusain Turak)
+  * Prevent formula injection in XLSX export headings (Dishan Sarkar)
+  * Fix dragging StreamField blocks after another block has been deleted (Fabien Le Frapper)
++ * Prevent rich text from being lost when saving immediately after duplicating or splitting a StreamField block (Fabien Le Frapper)
+ 
+ ### Documentation
+ 
+-- 
+2.51.2
+

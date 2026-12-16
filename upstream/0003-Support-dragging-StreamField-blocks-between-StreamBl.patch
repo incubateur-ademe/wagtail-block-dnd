@@ -1,0 +1,1159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fabien Le Frapper <contact@fabienlefrapper.me>
+Date: Wed, 16 Dec 2026 21:52:52 +0100
+Subject: [PATCH] Support dragging StreamField blocks between StreamBlocks and
+ ListBlocks
+
+All the sequences of a form now share a Sortable group. A sequence accepts a block if it has a child block of the same name and class, and if so do all the blocks it contains. As field names depend on the sequence, the block is created again from its state, and its comments follow it.
+
+See #8339 and #9757.
+---
+ CHANGELOG.txt                                 |   1 +
+ client/src/components/CommentApp/main.test.ts |  27 +++
+ client/src/components/CommentApp/main.tsx     |  23 ++
+ .../StreamField/blocks/BaseSequenceBlock.js   | 151 +++++++++++-
+ .../blocks/BaseSequenceBlock.test.js          | 224 ++++++++++++++++++
+ .../StreamField/blocks/compatibility.js       |  68 ++++++
+ .../StreamField/blocks/compatibility.test.js  |  99 ++++++++
+ docs/releases/8.2.md                          |   4 +
+ docs/topics/streamfield.md                    |  29 +++
+ wagtail/blocks/base.py                        |   8 +
+ wagtail/blocks/field_block.py                 |   1 +
+ wagtail/blocks/list_block.py                  |   1 +
+ wagtail/blocks/static_block.py                |   1 +
+ wagtail/blocks/stream_block.py                |   1 +
+ wagtail/blocks/struct_block.py                |   1 +
+ wagtail/contrib/table_block/tests.py          |   1 +
+ wagtail/contrib/typed_table_block/blocks.py   |   1 +
+ wagtail/contrib/typed_table_block/tests.py    |   1 +
+ wagtail/snippets/tests/test_chooser_block.py  |   2 +
+ wagtail/tests/test_blocks.py                  |  40 ++++
+ 20 files changed, 678 insertions(+), 6 deletions(-)
+ create mode 100644 client/src/components/CommentApp/main.test.ts
+ create mode 100644 client/src/components/StreamField/blocks/BaseSequenceBlock.test.js
+ create mode 100644 client/src/components/StreamField/blocks/compatibility.js
+ create mode 100644 client/src/components/StreamField/blocks/compatibility.test.js
+
+diff --git a/CHANGELOG.txt b/CHANGELOG.txt
+index cd8f5d6..e30116c 100644
+--- a/CHANGELOG.txt
++++ b/CHANGELOG.txt
+@@ -5,6 +5,7 @@ Changelog
+ ~~~~~~~~~~~~~~~~
+ 
+  * Add "choose" permission for pages (Matt Westcott)
++ * Add support for dragging StreamField blocks between `StreamBlock`s and `ListBlock`s (Fabien Le Frapper)
+  * Add system check warning for child models with multiple `ParentalKey`s on `DraftStateMixin` models (Panos Dine)
+  * Improve performance of Page queryset `public`, `not_public` and `private` methods (Mason Lyons)
+  * Update Docker configuration to run migrations separately from server startup (Anshu Raj Bisoyi)
+diff --git a/client/src/components/CommentApp/main.test.ts b/client/src/components/CommentApp/main.test.ts
+new file mode 100644
+index 0000000..3c35f6b
+--- /dev/null
++++ b/client/src/components/CommentApp/main.test.ts
+@@ -0,0 +1,27 @@
++import { addComment } from './actions/comments';
++import { CommentApp } from './main';
++import { newComment } from './state/comments';
++
++describe('CommentApp.moveContentPath', () => {
++  it('should move the comments of a content path and of everything under it', () => {
++    const app = new CommentApp();
++    ['body.1', 'body.1.title', 'body.10', 'hero'].forEach((path, i) => {
++      const annotation = {} as any;
++      app.store.dispatch(
++        addComment(newComment(path, '', i + 1, annotation, null, 0, {})),
++      );
++    });
++
++    app.moveContentPath('body.1', 'body.2.columns.1');
++
++    const comments = [...app.store.getState().comments.comments.values()];
++    expect(
++      comments.map(({ contentpath, annotation }) => [contentpath, !annotation]),
++    ).toEqual([
++      ['body.2.columns.1', true],
++      ['body.2.columns.1.title', true],
++      ['body.10', false],
++      ['hero', false],
++    ]);
++  });
++});
+diff --git a/client/src/components/CommentApp/main.tsx b/client/src/components/CommentApp/main.tsx
+index 6ff978c..dcdb227 100644
+--- a/client/src/components/CommentApp/main.tsx
++++ b/client/src/components/CommentApp/main.tsx
+@@ -283,6 +283,29 @@ export class CommentApp {
+     );
+   }
+ 
++  /**
++   * Move the comments of a content path, and of everything under it, to another one.
++   */
++  moveContentPath(oldContentPath: string, newContentPath: string) {
++    selectComments(this.store.getState()).forEach(
++      ({ contentpath, localId }) => {
++        if (
++          contentpath === oldContentPath ||
++          contentpath.startsWith(`${oldContentPath}.`)
++        ) {
++          this.store.dispatch(
++            updateComment(localId, {
++              contentpath:
++                newContentPath + contentpath.slice(oldContentPath.length),
++              // The field at the new content path will provide its own annotation.
++              annotation: null,
++            }),
++          );
++        }
++      },
++    );
++  }
++
+   loadData(
+     {
+       comments: initialComments,
+diff --git a/client/src/components/StreamField/blocks/BaseSequenceBlock.js b/client/src/components/StreamField/blocks/BaseSequenceBlock.js
+index f47ecd3..3aab983 100644
+--- a/client/src/components/StreamField/blocks/BaseSequenceBlock.js
++++ b/client/src/components/StreamField/blocks/BaseSequenceBlock.js
+@@ -19,6 +19,13 @@ import {
+ } from './ActionButtons';
+ import { CollapsiblePanel } from './CollapsiblePanel';
+ import { StructBlockDefinition } from './StructBlock';
++import { isCompatible } from './compatibility';
++
++/** How long to hover over a collapsed block while dragging before it expands. */
++const EXPAND_DELAY = 500;
++
++/** The child being dragged, its state, and its definition in each sequence it was tried in. */
++let dragged = null;
+ 
+ export class BaseSequenceChild extends EventTarget {
+   constructor(
+@@ -303,6 +310,38 @@ export class BaseInsertionControl {
+   }
+ }
+ 
++/** The sequence of each container element. */
++const sequences = new WeakMap();
++
++/**
++ * While dragging, expand a collapsed block when the pointer rests on it, if the dragged
++ * block has a place inside.
++ */
++const expandOnHover = ({ clientX, clientY }) => {
++  const panel = document
++    .elementFromPoint(clientX, clientY)
++    ?.closest('[data-panel]');
++  if (panel === dragged.hovered?.panel) return;
++  clearTimeout(dragged.hovered?.timeout);
++  dragged.hovered = { panel };
++
++  const toggle = panel?.querySelector('[data-panel-toggle]');
++  if (toggle?.getAttribute('aria-expanded') !== 'false') return;
++  const containers = panel.querySelectorAll(
++    '[data-streamfield-stream-container], [data-streamfield-list-container]',
++  );
++  if (
++    Array.from(containers).some((element) =>
++      sequences.get(element)?._canReceiveDragged(),
++    )
++  ) {
++    dragged.hovered.timeout = setTimeout(
++      () => toggleCollapsiblePanel(toggle, true),
++      EXPAND_DELAY,
++    );
++  }
++};
++
+ export class BaseSequenceBlock {
+   /* eslint-disable @typescript-eslint/no-unused-vars */
+   _createChild(
+@@ -473,17 +512,49 @@ export class BaseSequenceBlock {
+   }
+ 
+   initDragNDrop() {
+-    this.sortable = Sortable.create(this.sequenceContainer.get(0), {
++    const container = this.sequenceContainer.get(0);
++    sequences.set(container, this);
++    this.sortable = Sortable.create(container, {
++      group: {
++        name: 'w-streamfield',
++        // Accept blocks from other sequences, if they can be one of ours.
++        put: () => this._canReceiveDragged(),
++      },
+       handle: '[data-streamfield-action="DRAG"]',
+       animation: 200,
++      // Swap with a block halfway through it, so the sequences inside it can be reached.
++      invertSwap: true,
+       // Only drag blocks, not insertion controls or the hidden leftovers of deleted blocks.
+       draggable: '[data-streamfield-child]:not([aria-hidden])',
+-      onEnd: (e) => {
+-        // Only consider StreamField blocks, not the insertion controls.
+-        const { oldDraggableIndex, newDraggableIndex } = e;
+-        if (oldDraggableIndex !== newDraggableIndex) {
+-          this.moveBlock(oldDraggableIndex, newDraggableIndex);
++      onStart: ({ item }) => {
++        const child = this.children.find(({ element }) => element === item);
++        dragged = {
++          child,
++          state: child.block.getState(),
++          blockDefs: new Map(),
++        };
++        document.addEventListener('dragover', expandOnHover);
++        document.addEventListener('pointermove', expandOnHover);
++      },
++      onEnd: ({ to, newDraggableIndex }) => {
++        const { child, hovered } = dragged;
++        clearTimeout(hovered?.timeout);
++        document.removeEventListener('dragover', expandOnHover);
++        document.removeEventListener('pointermove', expandOnHover);
++
++        if (to === container) {
++          this.moveBlock(child.index, newDraggableIndex);
++        } else {
++          // Sortable moved the element, but the block has to be created again: put it back.
++          $(child.element).insertAfter(this.inserters[child.index].element);
++          const sequence = sequences.get(to);
++          sequence.receiveBlock(
++            child,
++            newDraggableIndex,
++            dragged.blockDefs.get(sequence),
++          );
+         }
++        dragged = null;
+       },
+       setData: (dataTransfer) => {
+         dataTransfer.setData('application/vnd.wagtail.type', 'sf-block');
+@@ -491,6 +562,74 @@ export class BaseSequenceBlock {
+     });
+   }
+ 
++  _canReceiveDragged() {
++    if (!dragged) return false;
++    const { child, state, blockDefs } = dragged;
++    if (!blockDefs.has(this)) {
++      blockDefs.set(this, this.getBlockDefForChild(child, state));
++    }
++    return !!blockDefs.get(this);
++  }
++
++  /**
++   * Whether a child of another sequence has the type name of a definition of this one.
++   * Children of a ListBlock have no name: only their class matters.
++   */
++  isSameType(child, blockDef) {
++    return !blockDef.name || !child.type || blockDef.name === child.type;
++  }
++
++  /**
++   * Find the definition that a child of another sequence would have in this one.
++   * @returns {object|undefined} - The block definition, or undefined if the child doesn't fit
++   */
++  getBlockDefForChild(child, state = child.block.getState()) {
++    return this.getBlockGroups()
++      .flatMap(([, blockDefs]) => blockDefs)
++      .find(
++        (blockDef) =>
++          this.isSameType(child, blockDef) &&
++          isCompatible(child.blockDef, blockDef, state),
++      );
++  }
++
++  /**
++   * Move a child of another sequence into this one.
++   *
++   * The names of form fields depend on the sequence, so the block is created again from its
++   * state, with the same id, and the original is marked as deleted.
++   */
++  receiveBlock(child, index, blockDef = this.getBlockDefForChild(child)) {
++    const state = child.block.getState();
++    const oldContentPath = child.getContentPath();
++    const collapsed =
++      child.toggleElement.getAttribute('aria-expanded') === 'false';
++
++    // Both blocks have the same DOM ids: take the original out while creating the new one.
++    const placeholder = document.createElement('div');
++    child.element.replaceWith(placeholder);
++    let newChild;
++    try {
++      newChild = this._insert(blockDef, state, child.id || uuidv4(), index, {
++        collapsed,
++      });
++    } finally {
++      placeholder.replaceWith(child.element);
++    }
++
++    const newContentPath = newChild.getContentPath();
++    if (oldContentPath && newContentPath) {
++      window.comments?.commentApp?.moveContentPath(
++        oldContentPath,
++        newContentPath,
++      );
++    }
++    child.sequence.deleteBlock(child.index);
++    // The server only needs to know that the original is deleted.
++    child.element.replaceChildren(child.deletedInput.get(0));
++    return newChild;
++  }
++
+   moveBlock(oldIndex, newIndex) {
+     if (oldIndex === newIndex) return;
+     const inserterToMove = this.inserters[oldIndex];
+diff --git a/client/src/components/StreamField/blocks/BaseSequenceBlock.test.js b/client/src/components/StreamField/blocks/BaseSequenceBlock.test.js
+new file mode 100644
+index 0000000..da4164e
+--- /dev/null
++++ b/client/src/components/StreamField/blocks/BaseSequenceBlock.test.js
+@@ -0,0 +1,224 @@
++/* eslint-disable no-underscore-dangle */
++import $ from 'jquery';
++import { FieldBlockDefinition } from './FieldBlock';
++import { ListBlockDefinition } from './ListBlock';
++import { StreamBlockDefinition } from './StreamBlock';
++
++window.$ = $;
++
++class TextInput {
++  render(placeholder, name, id, initialState) {
++    const input = document.createElement('input');
++    Object.assign(input, { name, id, value: initialState });
++    placeholder.replaceWith(input);
++    return {
++      idForLabel: id,
++      getState: () => input.value,
++      getValue: () => input.value,
++      getTextLabel: () => input.value,
++      setState: (state) => {
++        input.value = state;
++      },
++      focus() {},
++    };
++  }
++}
++
++const field = (name, blockClass = 'CharBlock') =>
++  new FieldBlockDefinition(name, new TextInput(), {
++    label: name,
++    icon: 'placeholder',
++    classname: '',
++    blockClass,
++  });
++
++const render = (prefix, blockDef, state) => {
++  const placeholder = document.createElement('div');
++  document.body.append(placeholder);
++  return blockDef.render(placeholder, prefix, state);
++};
++
++const stream = (prefix, blockDefs, state, meta = {}) =>
++  render(
++    prefix,
++    new StreamBlockDefinition(
++      prefix,
++      [['', blockDefs]],
++      {},
++      {
++        label: '',
++        icon: 'placeholder',
++        maxNum: null,
++        minNum: null,
++        blockCounts: {},
++        ...meta,
++      },
++    ),
++    state,
++  );
++
++const list = (prefix, childBlockDef, state) =>
++  render(
++    prefix,
++    new ListBlockDefinition(prefix, childBlockDef, '', {
++      label: '',
++      icon: 'placeholder',
++      maxNum: null,
++      minNum: null,
++    }),
++    state,
++  );
++
++const item = (id, type = 'text') => ({ type, id, value: `value of ${id}` });
++const ids = (sequence) => sequence.children.map(({ id }) => id);
++
++describe('moving a block to another sequence', () => {
++  beforeEach(() => {
++    document.body.innerHTML = '';
++    window.comments = {
++      getContentPath: (element) => element.dataset.contentpath,
++      commentApp: {
++        moveContentPath: jest.fn(),
++        invalidateContentPath: jest.fn(),
++      },
++    };
++  });
++
++  afterEach(() => {
++    delete window.comments;
++  });
++
++  it('should create the block again at the given index, with its id and value', () => {
++    const source = stream('a', [field('text')], [item('1'), item('2')]);
++    const target = stream('b', [field('text')], [item('3'), item('4')]);
++
++    target.receiveBlock(source.children[0], 1);
++
++    expect(ids(source)).toEqual(['2']);
++    expect(source.children[0].index).toBe(0);
++    expect(ids(target)).toEqual(['3', '1', '4']);
++    expect(target.getState()[1]).toEqual(item('1'));
++    expect(document.querySelector('[name="b-2-value"]').value).toBe(
++      'value of 1',
++    );
++  });
++
++  it('should only leave the deleted input of the original', () => {
++    const source = stream('a', [field('text')], [item('1')]);
++    const target = stream('b', [field('text')], []);
++
++    target.receiveBlock(source.children[0], 0);
++
++    const data = [...source.element.querySelectorAll('input')].map(
++      ({ name, value }) => [name, value],
++    );
++    expect(data).toEqual([
++      ['a-count', '1'],
++      ['a-0-deleted', '1'],
++    ]);
++    expect(document.querySelectorAll('#block-1-section')).toHaveLength(1);
++  });
++
++  it('should move the comments of the block', () => {
++    const source = stream('a', [field('text')], [item('1')]);
++    const target = stream('b', [field('text')], []);
++
++    target.receiveBlock(source.children[0], 0);
++
++    expect(window.comments.commentApp.moveContentPath).toHaveBeenCalledWith(
++      '1',
++      '1',
++    );
++  });
++
++  it('should keep a block collapsed', () => {
++    const source = stream('a', [field('text')], [item('1')]);
++    const target = stream('b', [field('text')], []);
++    source.children[0].collapse();
++
++    const { toggleElement, titleElement } = target.receiveBlock(
++      source.children[0],
++      0,
++    );
++
++    expect(toggleElement.getAttribute('aria-expanded')).toBe('false');
++    expect(titleElement.text()).toBe('value of 1');
++  });
++
++  it('should keep the original if the block cannot be created', () => {
++    const source = stream('a', [field('text')], [item('1')]);
++    const target = stream('b', [field('text')], []);
++    target._createChild = () => {
++      throw new Error('broken');
++    };
++
++    expect(() => target.receiveBlock(source.children[0], 0)).toThrow('broken');
++
++    expect(ids(source)).toEqual(['1']);
++    expect(document.querySelector('[name="a-0-value"]').value).toBe(
++      'value of 1',
++    );
++  });
++
++  it('should show an error when there are too many blocks, as when adding one', () => {
++    const source = stream('a', [field('text')], [item('1')]);
++    const target = stream('b', [field('text')], [item('2')], { maxNum: 1 });
++
++    target.receiveBlock(source.children[0], 0);
++
++    expect(target.element.textContent).toContain(
++      'The maximum number of items is 1',
++    );
++  });
++
++  it('should only match blocks with the same type name and class', () => {
++    const [child] = stream('a', [field('text')], [item('1')]).children;
++    const find = (...blockDefs) =>
++      stream('b', blockDefs, []).getBlockDefForChild(child)?.name;
++
++    expect(find(field('other'), field('text'))).toBe('text');
++    expect(find(field('other'))).toBeUndefined();
++    expect(find(field('text', 'URLBlock'))).toBeUndefined();
++  });
++
++  it('should only match the class with a ListBlock', () => {
++    const source = stream('a', [field('text')], [item('1')]);
++    const target = list('b', field(''), [{ id: '2', value: 'two' }]);
++
++    target.receiveBlock(source.children[0], 1);
++    expect(target.getState()).toEqual([
++      { id: '2', value: 'two' },
++      { id: '1', value: 'value of 1' },
++    ]);
++
++    source.receiveBlock(target.children[0], 0);
++    expect(source.getState()).toEqual([
++      { type: 'text', id: '2', value: 'two' },
++    ]);
++  });
++
++  it('should accept and move the block that is being dragged', () => {
++    const source = stream('a', [field('text')], [item('1'), item('2')]);
++    const target = stream('b', [field('text')], [item('3')]);
++    const other = stream('c', [field('other')], []);
++    const { onStart, onEnd } = source.sortable.options;
++    const accepts = ({ sortable }) =>
++      sortable.options.group.checkPut(sortable, source.sortable);
++    const { element } = source.children[1];
++    const to = target.sequenceContainer.get(0);
++    expect(accepts(target)).toBe(false);
++
++    onStart({ item: element });
++    expect(accepts(target)).toBe(true);
++    expect(accepts(other)).toBe(false);
++
++    // Sortable moves the element before the event.
++    to.append(element);
++    onEnd({ to, newDraggableIndex: 1 });
++
++    expect(ids(source)).toEqual(['1']);
++    expect(ids(target)).toEqual(['3', '2']);
++    expect(source.element.contains(element)).toBe(true);
++    expect(accepts(target)).toBe(false);
++  });
++});
+diff --git a/client/src/components/StreamField/blocks/compatibility.js b/client/src/components/StreamField/blocks/compatibility.js
+new file mode 100644
+index 0000000..0eec891
+--- /dev/null
++++ b/client/src/components/StreamField/blocks/compatibility.js
+@@ -0,0 +1,68 @@
++/**
++ * Whether a rich text editor has all the formats of another one.
++ */
++const hasAllFormats = (sourceOptions = {}, targetOptions = {}) =>
++  ['blockTypes', 'inlineStyles', 'entityTypes'].every((kind) => {
++    const available = (targetOptions[kind] || []).map(({ type }) => type);
++    return (sourceOptions[kind] || []).every(({ type }) =>
++      available.includes(type),
++    );
++  });
++
++/**
++ * Whether a block can be re-created from its state under another definition without losing
++ * anything: both must come from the same Python class, and so must all the blocks they contain.
++ *
++ * @param {object} source - The current definition of the block
++ * @param {object} target - The definition the block would get
++ * @param {*} state - The state of the block
++ * @returns {boolean}
++ */
++export const isCompatible = (source, target, state) => {
++  if (source === target) return true;
++  if (
++    !source.meta.blockClass ||
++    source.meta.blockClass !== target.meta.blockClass
++  ) {
++    return false;
++  }
++
++  // ListBlock
++  if (source.childBlockDef) {
++    return state.every(({ value }) =>
++      isCompatible(source.childBlockDef, target.childBlockDef, value),
++    );
++  }
++
++  // StreamBlock: only the types in use matter.
++  if (source.groupedChildBlockDefs) {
++    return state.every(({ type, value }) => {
++      const targetChild = target.childBlockDefsByName[type];
++      return (
++        !!targetChild &&
++        isCompatible(source.childBlockDefsByName[type], targetChild, value)
++      );
++    });
++  }
++
++  // StructBlock
++  if (source.childBlockDefsByName) {
++    const children = Object.entries(source.childBlockDefsByName);
++    return (
++      children.length === Object.keys(target.childBlockDefsByName).length &&
++      children.every(([name, child]) => {
++        const targetChild = target.childBlockDefsByName[name];
++        return !!targetChild && isCompatible(child, targetChild, state[name]);
++      })
++    );
++  }
++
++  // TypedTableBlock
++  if (source.childBlockDefs) {
++    const available = target.childBlockDefs.map(({ name }) => name);
++    return (state?.columns || []).every(({ type }) => available.includes(type));
++  }
++
++  // FieldBlock and StaticBlock
++  return hasAllFormats(source.widget?.options, target.widget?.options);
++};
+diff --git a/client/src/components/StreamField/blocks/compatibility.test.js b/client/src/components/StreamField/blocks/compatibility.test.js
+new file mode 100644
+index 0000000..9ab8e98
+--- /dev/null
++++ b/client/src/components/StreamField/blocks/compatibility.test.js
+@@ -0,0 +1,99 @@
++import { isCompatible } from './compatibility';
++
++const field = (name, blockClass = 'CharBlock', options = undefined) => ({
++  name,
++  meta: { blockClass },
++  widget: { options },
++});
++const keyed = (children) =>
++  Object.fromEntries(children.map((child) => [child.name, child]));
++const struct = (children, blockClass = 'StructBlock') => ({
++  name: 'struct',
++  meta: { blockClass },
++  childBlockDefs: children,
++  childBlockDefsByName: keyed(children),
++});
++const stream = (children) => ({
++  name: 'stream',
++  meta: { blockClass: 'StreamBlock' },
++  groupedChildBlockDefs: [['', children]],
++  childBlockDefsByName: keyed(children),
++});
++const list = (childBlockDef) => ({
++  name: 'list',
++  meta: { blockClass: 'ListBlock' },
++  childBlockDef,
++});
++const table = (children) => ({
++  name: 'table',
++  meta: { blockClass: 'TypedTableBlock' },
++  childBlockDefs: children,
++});
++
++describe('isCompatible', () => {
++  it('should compare the class of blocks', () => {
++    expect(isCompatible(field('a'), field('a'), '')).toBe(true);
++    expect(isCompatible(field('a'), field('a', 'URLBlock'), '')).toBe(false);
++  });
++
++  it('should refuse blocks of unknown class, unless they have the same definition', () => {
++    const unknown = { name: 'a', meta: {} };
++    expect(isCompatible(unknown, { name: 'a', meta: {} }, '')).toBe(false);
++    expect(isCompatible(unknown, unknown, '')).toBe(true);
++  });
++
++  it('should refuse a rich text with fewer formats', () => {
++    const options = (...types) => ({
++      inlineStyles: types.map((type) => ({ type })),
++    });
++    const bold = field('a', 'RichTextBlock', options('BOLD'));
++    const both = field('a', 'RichTextBlock', options('BOLD', 'ITALIC'));
++    expect(isCompatible(bold, both, null)).toBe(true);
++    expect(isCompatible(both, bold, null)).toBe(false);
++  });
++
++  it('should compare all the children of a StructBlock', () => {
++    const source = struct([field('a'), field('b')]);
++    const state = { a: '', b: '' };
++    expect(isCompatible(source, struct([field('a'), field('b')]), state)).toBe(
++      true,
++    );
++    expect(isCompatible(source, struct([field('a')]), state)).toBe(false);
++    expect(isCompatible(source, struct([field('a'), field('c')]), state)).toBe(
++      false,
++    );
++    expect(isCompatible(struct([field('a')]), source, { a: '' })).toBe(false);
++    expect(
++      isCompatible(source, struct([field('a'), field('b', 'URLBlock')]), state),
++    ).toBe(false);
++  });
++
++  it('should only compare the types in use in a StreamBlock', () => {
++    const source = stream([field('a'), field('b')]);
++    const target = stream([field('a')]);
++    expect(isCompatible(source, target, [{ type: 'a', value: '' }])).toBe(true);
++    expect(isCompatible(source, target, [{ type: 'b', value: '' }])).toBe(
++      false,
++    );
++  });
++
++  it('should compare the child of a ListBlock', () => {
++    const state = [{ value: '' }];
++    expect(isCompatible(list(field('')), list(field('')), state)).toBe(true);
++    expect(
++      isCompatible(list(field('')), list(field('', 'URLBlock')), state),
++    ).toBe(false);
++  });
++
++  it('should compare the column types in use in a TypedTableBlock', () => {
++    const source = table([field('a'), field('b')]);
++    const target = table([field('a')]);
++    expect(isCompatible(source, target, null)).toBe(true);
++    expect(isCompatible(source, target, { columns: [{ type: 'a' }] })).toBe(
++      true,
++    );
++    expect(isCompatible(source, target, { columns: [{ type: 'b' }] })).toBe(
++      false,
++    );
++  });
++});
+diff --git a/docs/releases/8.2.md b/docs/releases/8.2.md
+index 3e8019b..2bd4603 100644
+--- a/docs/releases/8.2.md
++++ b/docs/releases/8.2.md
+@@ -15,6 +15,10 @@ depth: 1
+ 
+ Pages now define a "choose" permission, specifying which pages are available for a user to select in the page chooser interface (for example, when inserting links into rich text). By default, all users can choose from the whole page tree, matching the previous behaviour, but this can be limited to a subset of pages to allow site administrators to keep a better separation between sites run by distinct editor teams. This feature was developed by Matt Westcott.
+ 
++### Dragging blocks between StreamField blocks
++
++StreamField blocks can now be dragged from one `StreamBlock` or `ListBlock` to another of the same form, such as between two columns or from a section to the top level of the page. Blocks can only be dropped where a block of the same name and class is available. See [](streamfield_moving_blocks). This feature was developed by Fabien Le Frapper.
++
+ ### Other features
+ 
+  * Add system check warning for child models with multiple `ParentalKey`s on `DraftStateMixin` models (Panos Dine)
+diff --git a/docs/topics/streamfield.md b/docs/topics/streamfield.md
+index 323201c..d5518bf 100644
+--- a/docs/topics/streamfield.md
++++ b/docs/topics/streamfield.md
+@@ -418,6 +418,35 @@ class CommonContentBlock(blocks.StreamBlock):
+ 
+ (streamfield_per_block_templates)=
+ 
++(streamfield_moving_blocks)=
++
++### Moving blocks between `StreamBlock`s and `ListBlock`s
++
++In the editor, blocks can be dragged from one `StreamBlock` or `ListBlock` to another, including to a different nesting level or another StreamField of the same form. A block can only be dropped where nothing would be lost:
++
++-   A `StreamBlock` must have a child block with the same name and the same class. A `ListBlock` must have a child block of the same class.
++-   The same applies to all the blocks it contains.
++-   A `RichTextBlock` must support at least the same [features](rich_text_features).
++
++To let editors move blocks between the levels of a page, use the same block classes and names at each level:
++
++```python
++common_blocks = [
++    ("heading", blocks.CharBlock(form_classname="title")),
++    ("paragraph", blocks.RichTextBlock()),
++    ("image", ImageBlock()),
++]
++
++body = StreamField([
++    *common_blocks,
++    ("columns", blocks.ListBlock(blocks.StreamBlock(common_blocks))),
++])
++```
++
++```{versionadded} 8.2
++The ability to drag blocks between `StreamBlock`s and `ListBlock`s was added.
++```
++
+ ## Per-block templates
+ 
+ By default, each block is rendered using simple, minimal HTML markup, or no markup at all. For example, a CharBlock value is rendered as plain text, while a ListBlock outputs its child blocks in a `<ul>` wrapper. To override this with your own custom HTML rendering, you can pass a `template` argument to the block, giving the filename of a template file to be rendered. This is particularly useful for custom block types derived from StructBlock:
+diff --git a/wagtail/blocks/base.py b/wagtail/blocks/base.py
+index 582d351..1fde451 100644
+--- a/wagtail/blocks/base.py
++++ b/wagtail/blocks/base.py
+@@ -116,6 +116,14 @@ class Block(metaclass=BaseBlock):
+         # on to the constructor as-is
+         return cls(*args, **kwargs)
+ 
++    @property
++    def class_path(self):
++        """
++        The dotted path of this block's class, which tells the client side whether
++        two block definitions are for the same kind of block.
++        """
++        return f"{type(self).__module__}.{type(self).__qualname__}"
++
+     def set_name(self, name):
+         self.name = name
+         if not self.meta.label:
+diff --git a/wagtail/blocks/field_block.py b/wagtail/blocks/field_block.py
+index 9f66bbd..be51a9f 100644
+--- a/wagtail/blocks/field_block.py
++++ b/wagtail/blocks/field_block.py
+@@ -124,6 +124,7 @@ class FieldBlockAdapter(Adapter):
+             "required": block.required,
+             "icon": block.meta.icon,
+             "blockDefId": block.definition_prefix,
++            "blockClass": block.class_path,
+             "isPreviewable": block.is_previewable,
+             "classname": " ".join(classname),
+             "attrs": block.meta.form_attrs or {},
+diff --git a/wagtail/blocks/list_block.py b/wagtail/blocks/list_block.py
+index d3392cf..e834f8b 100644
+--- a/wagtail/blocks/list_block.py
++++ b/wagtail/blocks/list_block.py
+@@ -474,6 +474,7 @@ class ListBlockAdapter(Adapter):
+             "description": block.get_description(),
+             "icon": block.meta.icon,
+             "blockDefId": block.definition_prefix,
++            "blockClass": block.class_path,
+             "isPreviewable": block.is_previewable,
+             "classname": block.meta.form_classname,
+             "attrs": block.meta.form_attrs or {},
+diff --git a/wagtail/blocks/static_block.py b/wagtail/blocks/static_block.py
+index 0456fb9..3eef683 100644
+--- a/wagtail/blocks/static_block.py
++++ b/wagtail/blocks/static_block.py
+@@ -60,6 +60,7 @@ class StaticBlockAdapter(Adapter):
+                 "label": block.label,
+                 "description": block.get_description(),
+                 "blockDefId": block.definition_prefix,
++            "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "attrs": block.meta.form_attrs or {},
+             },
+diff --git a/wagtail/blocks/stream_block.py b/wagtail/blocks/stream_block.py
+index 32f20ef..bd8ad45 100644
+--- a/wagtail/blocks/stream_block.py
++++ b/wagtail/blocks/stream_block.py
+@@ -862,6 +862,7 @@ class StreamBlockAdapter(Adapter):
+             "required": block.required,
+             "icon": block.meta.icon,
+             "blockDefId": block.definition_prefix,
++            "blockClass": block.class_path,
+             "isPreviewable": block.is_previewable,
+             "classname": block.meta.form_classname,
+             "attrs": block.meta.form_attrs or {},
+diff --git a/wagtail/blocks/struct_block.py b/wagtail/blocks/struct_block.py
+index c1e7076..791d190 100644
+--- a/wagtail/blocks/struct_block.py
++++ b/wagtail/blocks/struct_block.py
+@@ -605,6 +605,7 @@ class StructBlockAdapter(Adapter):
+             "required": block.required,
+             "icon": block.meta.icon,
+             "blockDefId": block.definition_prefix,
++            "blockClass": block.class_path,
+             "isPreviewable": block.is_previewable,
+             "classname": block.meta.form_classname,
+             "collapsed": block.meta.collapsed,
+diff --git a/wagtail/contrib/table_block/tests.py b/wagtail/contrib/table_block/tests.py
+index 27589c3..964649c 100644
+--- a/wagtail/contrib/table_block/tests.py
++++ b/wagtail/contrib/table_block/tests.py
+@@ -682,6 +682,7 @@ class TestTableBlockForm(WagtailTestUtils, SimpleTestCase):
+                 "required": True,
+                 "icon": "table",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "classname": "w-field w-field--char_field w-field--table_input",
+                 "attrs": block.meta.form_attrs or {},
+diff --git a/wagtail/contrib/typed_table_block/blocks.py b/wagtail/contrib/typed_table_block/blocks.py
+index 238f98b..32089ec 100644
+--- a/wagtail/contrib/typed_table_block/blocks.py
++++ b/wagtail/contrib/typed_table_block/blocks.py
+@@ -431,6 +431,7 @@ class TypedTableBlockAdapter(Adapter):
+             "required": block.required,
+             "icon": block.meta.icon,
+             "blockDefId": block.definition_prefix,
++            "blockClass": block.class_path,
+             "isPreviewable": block.is_previewable,
+             "attrs": block.meta.form_attrs or {},
+             "strings": {
+diff --git a/wagtail/contrib/typed_table_block/tests.py b/wagtail/contrib/typed_table_block/tests.py
+index 476e5b4..700af61 100644
+--- a/wagtail/contrib/typed_table_block/tests.py
++++ b/wagtail/contrib/typed_table_block/tests.py
+@@ -321,6 +321,7 @@ class TestTableBlock(TestCase):
+                 "required": False,
+                 "icon": "table",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "attrs": {},
+                 "strings": {
+diff --git a/wagtail/snippets/tests/test_chooser_block.py b/wagtail/snippets/tests/test_chooser_block.py
+index 9ba2eca..e19803b 100644
+--- a/wagtail/snippets/tests/test_chooser_block.py
++++ b/wagtail/snippets/tests/test_chooser_block.py
+@@ -78,6 +78,7 @@ class TestSnippetChooserBlock(PageFixturesMixin, TestCase):
+                 "required": True,
+                 "icon": "snippet",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "helpText": "pick an advert, any advert",
+                 "classname": "w-field w-field--model_choice_field w-field--admin_snippet_chooser",
+@@ -178,6 +179,7 @@ class TestSnippetChooserBlockWithCustomPrimaryKey(PageFixturesMixin, TestCase):
+                 "required": True,
+                 "icon": "snippet",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "helpText": "pick an advert, any advert",
+                 "classname": "w-field w-field--model_choice_field w-field--admin_snippet_chooser",
+diff --git a/wagtail/tests/test_blocks.py b/wagtail/tests/test_blocks.py
+index 8482d66..aac45fd 100644
+--- a/wagtail/tests/test_blocks.py
++++ b/wagtail/tests/test_blocks.py
+@@ -156,6 +156,17 @@ class TestBlock(SimpleTestCase):
+                         self.assertIs(block.is_previewable, is_previewable)
+ 
+ 
++class TestBlockClassPath(SimpleTestCase):
++    def test_class_path(self):
++        class HeadingBlock(blocks.CharBlock):
++            pass
++
++        self.assertEqual(
++            blocks.CharBlock().class_path, "wagtail.blocks.field_block.CharBlock"
++        )
++        self.assertNotEqual(HeadingBlock().class_path, blocks.CharBlock().class_path)
++
++
+ class TestFieldBlock(WagtailTestUtils, SimpleTestCase):
+     def test_charfield_render(self):
+         block = blocks.CharBlock()
+@@ -193,6 +204,7 @@ class TestFieldBlock(WagtailTestUtils, SimpleTestCase):
+                 "required": True,
+                 "icon": "placeholder",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "classname": "w-field w-field--char_field w-field--text_input",
+                 "attrs": {},
+@@ -345,6 +357,7 @@ class TestFieldBlock(WagtailTestUtils, SimpleTestCase):
+                 "required": True,
+                 "icon": "placeholder",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "classname": "w-field w-field--choice_field w-field--select",
+                 "attrs": {},
+@@ -797,6 +810,7 @@ class TestRichTextBlock(PageFixturesMixin, TestCase):
+                 "label": "Test richtextblock",
+                 "description": "",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "attrs": {},
+                 "required": True,
+@@ -823,6 +837,7 @@ class TestRichTextBlock(PageFixturesMixin, TestCase):
+                 "required": True,
+                 "icon": "pilcrow",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "classname": "w-field w-field--char_field w-field--draftail_rich_text_area",
+                 "attrs": {},
+@@ -849,6 +864,7 @@ class TestRichTextBlock(PageFixturesMixin, TestCase):
+                 "required": True,
+                 "icon": "pilcrow",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "classname": "w-field w-field--char_field w-field--draftail_rich_text_area",
+                 "attrs": {},
+@@ -987,6 +1003,7 @@ class TestChoiceBlock(WagtailTestUtils, SimpleTestCase):
+                 "required": True,
+                 "icon": "placeholder",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "classname": "w-field w-field--choice_field w-field--select",
+                 "attrs": {},
+@@ -1483,6 +1500,7 @@ class TestMultipleChoiceBlock(WagtailTestUtils, SimpleTestCase):
+                 "required": True,
+                 "icon": "placeholder",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "classname": "w-field w-field--multiple_choice_field w-field--select_multiple",
+                 "attrs": {},
+@@ -1944,6 +1962,7 @@ class TestRawHTMLBlock(unittest.TestCase):
+                 "required": True,
+                 "icon": "code",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "classname": "w-field w-field--char_field w-field--textarea",
+                 "attrs": {},
+@@ -2437,6 +2456,7 @@ class TestStructBlock(SimpleTestCase):
+                 "required": False,
+                 "icon": "placeholder",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "classname": "struct-block",
+                 "collapsed": False,
+@@ -2475,6 +2495,7 @@ class TestStructBlock(SimpleTestCase):
+                 "required": False,
+                 "icon": "placeholder",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "classname": "struct-block",
+                 "collapsed": False,
+@@ -2554,6 +2575,7 @@ class TestStructBlock(SimpleTestCase):
+                 "required": False,
+                 "icon": "placeholder",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "classname": "struct-block",
+                 "collapsed": False,
+@@ -2612,6 +2634,7 @@ class TestStructBlock(SimpleTestCase):
+                 "required": False,
+                 "icon": "placeholder",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "classname": "struct-block",
+                 "collapsed": False,
+@@ -2643,6 +2666,7 @@ class TestStructBlock(SimpleTestCase):
+                 "required": False,
+                 "icon": "placeholder",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "classname": "struct-block",
+                 "collapsed": False,
+@@ -3635,6 +3659,7 @@ class TestListBlock(WagtailTestUtils, SimpleTestCase):
+                 "description": "",
+                 "icon": "placeholder",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "classname": None,
+                 "attrs": {},
+@@ -3662,6 +3687,7 @@ class TestListBlock(WagtailTestUtils, SimpleTestCase):
+                 "description": "",
+                 "icon": "placeholder",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "classname": None,
+                 "attrs": {},
+@@ -3841,6 +3867,7 @@ class TestListBlock(WagtailTestUtils, SimpleTestCase):
+                 "description": "",
+                 "icon": "placeholder",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "classname": "special-list-class",
+                 "attrs": {},
+@@ -3871,6 +3898,7 @@ class TestListBlock(WagtailTestUtils, SimpleTestCase):
+                 "description": "",
+                 "icon": "placeholder",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "classname": "custom-list-class",
+                 "attrs": {},
+@@ -4669,6 +4697,7 @@ class TestStreamBlock(WagtailTestUtils, SimpleTestCase):
+                 "description": "",
+                 "icon": "placeholder",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "classname": None,
+                 "attrs": {},
+@@ -5606,6 +5635,7 @@ class TestStreamBlock(WagtailTestUtils, SimpleTestCase):
+                 "description": "",
+                 "icon": "placeholder",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "minNum": None,
+                 "maxNum": None,
+@@ -5705,6 +5735,7 @@ class TestStreamBlock(WagtailTestUtils, SimpleTestCase):
+                 "description": "",
+                 "icon": "placeholder",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "minNum": None,
+                 "maxNum": None,
+@@ -6049,6 +6080,7 @@ class TestPageChooserBlock(PageFixturesMixin, TestCase):
+                 "required": True,
+                 "icon": "doc-empty-inverse",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "helpText": "pick a page, any page",
+                 "classname": "w-field w-field--model_choice_field w-field--admin_page_chooser",
+@@ -6269,6 +6301,7 @@ class TestStaticBlock(unittest.TestCase):
+                 "text": "Latest posts - This block doesn't need to be configured, it will be displayed automatically",
+                 "icon": "placeholder",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "label": "Posts static block",
+                 "description": "",
+@@ -6294,6 +6327,7 @@ class TestStaticBlock(unittest.TestCase):
+                 "text": "Latest posts - This block doesn't need to be configured, it will be displayed automatically",
+                 "icon": "placeholder",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "label": "Posts static block",
+                 "description": "",
+@@ -6318,6 +6352,7 @@ class TestStaticBlock(unittest.TestCase):
+                 "text": "Latest posts: this block has no options.",
+                 "icon": "placeholder",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "label": "Latest posts",
+                 "description": "",
+@@ -6343,6 +6378,7 @@ class TestStaticBlock(unittest.TestCase):
+                 "text": "Posts static block: this block has no options.",
+                 "icon": "placeholder",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "label": "Posts static block",
+                 "description": "",
+@@ -6368,6 +6404,7 @@ class TestStaticBlock(unittest.TestCase):
+                 "html": "<b>Latest posts</b> - This block doesn't need to be configured, it will be displayed automatically",
+                 "icon": "placeholder",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "label": "Posts static block",
+                 "description": "",
+@@ -6449,6 +6486,7 @@ class TestDateBlock(TestCase):
+                 "required": True,
+                 "icon": "date",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "classname": "w-field w-field--date_field w-field--admin_date_input",
+                 "showAddCommentButton": True,
+@@ -6486,6 +6524,7 @@ class TestTimeBlock(TestCase):
+                 "required": True,
+                 "icon": "time",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "classname": "w-field w-field--time_field w-field--admin_time_input",
+                 "showAddCommentButton": True,
+@@ -6523,6 +6562,7 @@ class TestDateTimeBlock(TestCase):
+                 "required": True,
+                 "icon": "date",
+                 "blockDefId": block.definition_prefix,
++                "blockClass": block.class_path,
+                 "isPreviewable": block.is_previewable,
+                 "classname": "w-field w-field--date_time_field w-field--admin_date_time_input",
+                 "attrs": {},
+-- 
+2.51.2
+

@@ -1,0 +1,40 @@
+[project]
+name = "wagtail-block-dnd"
+version = "0.1.0"
+description = "Drag StreamField blocks into any compatible parent block or StreamField of the Wagtail admin. Made for Sites Conformes."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Framework :: Django",
+    "Framework :: Wagtail",
+    "Framework :: Wagtail :: 7",
+    "Framework :: Wagtail :: 8",
+]
+keywords = ["wagtail", "django", "streamfield", "drag and drop", "sites-conformes"]
+requires-python = ">=3.12"
+dependencies = ["django>=5.2", "wagtail>=7.4"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-django>=4.9",
+    "pytest-playwright>=0.7",
+    "ruff>=0.15.9",
+]
+
+[build-system]
+requires = ["uv_build>=0.9,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "wagtail_block_dnd"
+source-exclude = ["wagtail_block_dnd/test", "*.db", ".*"]
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "wagtail_block_dnd.test.settings"
+testpaths = ["tests"]

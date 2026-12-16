@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fabien Le Frapper <contact@fabienlefrapper.me>
+Date: Wed, 16 Dec 2026 21:52:52 +0100
+Subject: [PATCH] Fix dragging StreamField blocks after another block has been
+ deleted
+
+Deleted blocks stay in the DOM, hidden, for the server to skip them. Sortable counted them, so the index it gave did not match the list of blocks: the wrong block was moved, or moveBlock failed with a TypeError.
+---
+ CHANGELOG.txt                                               | 1 +
+ .../src/components/StreamField/blocks/BaseSequenceBlock.js  | 4 ++--
+ .../src/components/StreamField/blocks/StreamBlock.test.js   | 6 ++++++
+ docs/releases/8.2.md                                        | 1 +
+ 4 files changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/CHANGELOG.txt b/CHANGELOG.txt
+index 3038f49..fec7ca4 100644
+--- a/CHANGELOG.txt
++++ b/CHANGELOG.txt
+@@ -16,6 +16,7 @@ Changelog
+  * Fix: Prevent race condition in `ContentstateConverter` (Joey Jurjens)
+  * Fix: Fix API v3 `whoami` endpoint failing for users with a non-string username (Muzaffarhusain Turak)
+  * Fix: Prevent formula injection in XLSX export headings (Dishan Sarkar)
++ * Fix: Fix dragging StreamField blocks after another block has been deleted (Fabien Le Frapper)
+  * Docs: Add documentation for deploying with Docker (Anshu Raj Bisoyi)
+  * Docs: Add guidelines on bug reports found through automated scanning (Matt Westcott)
+  * Docs: Document behaviour of `WAGTAILSIMPLETRANSLATION_SYNC_PAGE_TREE` under limited permissions (Matt Westcott)
+diff --git a/client/src/components/StreamField/blocks/BaseSequenceBlock.js b/client/src/components/StreamField/blocks/BaseSequenceBlock.js
+index 90eaf04..f47ecd3 100644
+--- a/client/src/components/StreamField/blocks/BaseSequenceBlock.js
++++ b/client/src/components/StreamField/blocks/BaseSequenceBlock.js
+@@ -476,8 +476,8 @@ export class BaseSequenceBlock {
+     this.sortable = Sortable.create(this.sequenceContainer.get(0), {
+       handle: '[data-streamfield-action="DRAG"]',
+       animation: 200,
+-      // Only drag blocks, not insertion controls.
+-      draggable: '[data-streamfield-child]',
++      // Only drag blocks, not insertion controls or the hidden leftovers of deleted blocks.
++      draggable: '[data-streamfield-child]:not([aria-hidden])',
+       onEnd: (e) => {
+         // Only consider StreamField blocks, not the insertion controls.
+         const { oldDraggableIndex, newDraggableIndex } = e;
+diff --git a/client/src/components/StreamField/blocks/StreamBlock.test.js b/client/src/components/StreamField/blocks/StreamBlock.test.js
+index bd8254f..9db26fe 100644
+--- a/client/src/components/StreamField/blocks/StreamBlock.test.js
++++ b/client/src/components/StreamField/blocks/StreamBlock.test.js
+@@ -279,6 +279,12 @@ describe('telepath: wagtail.blocks.StreamBlock', () => {
+     expect(document.body.innerHTML).toMatchSnapshot();
+   });
+ 
++  test('deleted blocks are not counted when dragging', () => {
++    expect(boundBlock.sortable.toArray()).toHaveLength(2);
++    boundBlock.deleteBlock(0);
++    expect(boundBlock.sortable.toArray()).toHaveLength(1);
++  });
++
+   test('blocks can be duplicated', () => {
+     boundBlock.duplicateBlock(1);
+ 
+diff --git a/docs/releases/8.2.md b/docs/releases/8.2.md
+index 962301e..2247952 100644
+--- a/docs/releases/8.2.md
++++ b/docs/releases/8.2.md
+@@ -31,6 +31,7 @@ Pages now define a "choose" permission, specifying which pages are available for
+  * Prevent race condition in `ContentstateConverter` (Joey Jurjens)
+  * Fix API v3 `whoami` endpoint failing for users with a non-string username (Muzaffarhusain Turak)
+  * Prevent formula injection in XLSX export headings (Dishan Sarkar)
++ * Fix dragging StreamField blocks after another block has been deleted (Fabien Le Frapper)
+ 
+ ### Documentation
+ 
+-- 
+2.51.2
+
