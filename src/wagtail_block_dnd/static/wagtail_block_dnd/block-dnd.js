@@ -284,7 +284,8 @@
       Object.assign(dragged, { clientX, clientY });
       const { child } = dragged;
       const over = document.elementFromPoint(clientX, clientY);
-      let sequenceElement = over;
+      // The sequences inside the dragged block are not places for it.
+      let sequenceElement = child.element.contains(over) ? child.element : over;
       while (sequenceElement && !sequences.has(sequenceElement)) {
         sequenceElement = sequenceElement.parentElement;
       }
@@ -381,11 +382,18 @@
               this.moveBlock(child.index, newDraggableIndex);
             } else if (isDropped) {
               const sequence = sequences.get(to);
-              sequence.receiveBlock(
-                child,
-                newDraggableIndex,
-                blockDefs.get(sequence),
-              );
+              try {
+                sequence.receiveBlock(
+                  child,
+                  newDraggableIndex,
+                  blockDefs.get(sequence),
+                );
+              } catch (error) {
+                // Report it once Sortable has finished, or it could not drag anything else.
+                setTimeout(() => {
+                  throw error;
+                });
+              }
             }
           },
         };

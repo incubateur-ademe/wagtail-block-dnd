@@ -132,6 +132,34 @@ def test_names_and_labels_decide_between_blocks_of_the_same_class(open_editor):
     editor.drop()
 
 
+def test_label_decides_only_when_no_name_does_and_one_block_has_it(open_editor):
+    editor = open_editor(ArticlePage, body=[paragraph("p1")])
+
+    def accepted(*block_defs):
+        return editor.page.evaluate(
+            """blockDefs => {
+                const { StreamBlock } = window.wagtailStreamField.blocks;
+                const { isSameType } = Object.getPrototypeOf(StreamBlock.prototype);
+                const defs = blockDefs.map(([name, blockClass, label]) => (
+                    { name, meta: { blockClass, label } }
+                ));
+                const sequence = { getBlockGroups: () => [["", defs]] };
+                const child = {
+                    type: "a", blockDef: { name: "a", meta: { blockClass: "X", label: "L" } },
+                };
+                return defs
+                    .filter((def) => isSameType.call(sequence, child, def))
+                    .map(({ name }) => name);
+            }""",
+            [list(block_def) for block_def in block_defs],
+        )
+
+    assert accepted(("b", "X", "L"), ("c", "X", "M")) == ["b"]
+    assert accepted(("b", "Y", "L")) == []
+    assert accepted(("b", "X", "L"), ("c", "X", "L")) == []
+    assert accepted(("a", "X", "M"), ("b", "X", "L")) == ["a"]
+
+
 def test_too_many_blocks_shows_the_error_of_wagtail(open_editor):
     buttons = {
         "type": "buttons",
@@ -359,7 +387,7 @@ def test_dropping_where_the_block_is_refused_changes_nothing(open_editor):
 
 def test_block_is_kept_when_it_cannot_be_created(open_editor):
     editor = open_editor(
-        ArticlePage, body=[paragraph("p1", "Kept"), multicolumns("m1")]
+        ArticlePage, body=[paragraph("p1", "Kept"), paragraph("p2"), multicolumns("m1")]
     )
     editor.page.evaluate(
         """() => {
@@ -368,10 +396,13 @@ def test_block_is_kept_when_it_cannot_be_created(open_editor):
             };
         }"""
     )
-    editor.drag("p1", editor.container("body", "m1", "columns"), 0)
+    with editor.page.expect_event("pageerror"):
+        editor.drag("p1", editor.container("body", "m1", "columns"), 0)
     assert len(editor.problems) == 1
     editor.problems.clear()
-    (_, block_id, text), (_, _, value) = raw(editor.save().body)
+    # Dragging still works.
+    editor.drag("p1", editor.container("body"), 1)
+    _, (_, block_id, text), (_, _, value) = raw(editor.save().body)
     assert block_id == "p1"
     assert "Kept" in text
     assert value["columns"] == []
@@ -404,7 +435,8 @@ def test_comment_has_one_icon_when_the_block_cannot_be_created(open_editor):
             };
         }"""
     )
-    editor.drag("v1", columns, 0)
+    with editor.page.expect_event("pageerror"):
+        editor.drag("v1", columns, 0)
     assert len(editor.problems) == 1
     editor.problems.clear()
     assert icon.count() == count
@@ -438,6 +470,25 @@ def test_not_cancelled_inside_a_place_that_accepts_the_block(open_editor):
     editor.page.mouse.move(6, 5)
     assert editor.page.locator(".c-sf-drop-cancelled").count() == 1
     editor.drop()
+
+
+def test_not_cancelled_over_a_list_inside_the_dragged_block(open_editor):
+    editor = open_editor(
+        ArticlePage, body=[multicolumns("m1")], collapsed=[multicolumns("m2")]
+    )
+    target = editor.container("collapsed")
+    editor.grab("m1")
+    assert editor.hover(target, 0)
+    box = editor.container("m1", "columns").bounding_box()
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    editor.page.mouse.move(x, y)
+    editor.page.mouse.move(x + 1, y)
+    assert editor.ghost_position(target) == 0
+    assert editor.page.locator(".c-sf-drop-cancelled").count() == 0
+    editor.drop()
+    page = editor.save()
+    assert raw(page.body) == []
+    assert [i for _, i, _ in raw(page.collapsed)] == ["m1", "m2"]
 
 
 def test_escape_leaves_the_block_in_its_parent(open_editor):

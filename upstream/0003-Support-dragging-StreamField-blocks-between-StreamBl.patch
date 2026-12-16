@@ -13,9 +13,9 @@ See #8339 and #9757.
  client/src/components/CommentApp/main.tsx     |  35 ++
  .../components/CommentApp/selectors/index.ts  |  13 +
  .../components/StreamField/StreamField.scss   |   1 +
- .../StreamField/blocks/BaseSequenceBlock.js   | 286 +++++++++++-
- .../blocks/BaseSequenceBlock.test.js          | 413 ++++++++++++++++++
- .../StreamField/blocks/compatibility.js       | 101 +++++
+ .../StreamField/blocks/BaseSequenceBlock.js   | 294 +++++++++++-
+ .../blocks/BaseSequenceBlock.test.js          | 449 ++++++++++++++++++
+ .../StreamField/blocks/compatibility.js       | 101 ++++
  .../StreamField/blocks/compatibility.test.js  | 136 ++++++
  .../scss/components/c-sf-drop-zone.scss       |  33 ++
  client/src/entrypoints/admin/comments.js      |   6 +-
@@ -33,7 +33,7 @@ See #8339 and #9757.
  wagtail/contrib/typed_table_block/tests.py    |   1 +
  wagtail/snippets/tests/test_chooser_block.py  |   2 +
  wagtail/tests/test_blocks.py                  |  40 ++
- 25 files changed, 1237 insertions(+), 7 deletions(-)
+ 25 files changed, 1281 insertions(+), 7 deletions(-)
  create mode 100644 client/src/components/CommentApp/main.test.ts
  create mode 100644 client/src/components/StreamField/blocks/BaseSequenceBlock.test.js
  create mode 100644 client/src/components/StreamField/blocks/compatibility.js
@@ -214,7 +214,7 @@ index 784db5d..baedd72 100644
  .c-sf-block__title {
    @apply w-help-text;
 diff --git a/client/src/components/StreamField/blocks/BaseSequenceBlock.js b/client/src/components/StreamField/blocks/BaseSequenceBlock.js
-index f47ecd3..c92eb6f 100644
+index f47ecd3..9fb04c7 100644
 --- a/client/src/components/StreamField/blocks/BaseSequenceBlock.js
 +++ b/client/src/components/StreamField/blocks/BaseSequenceBlock.js
 @@ -2,6 +2,7 @@
@@ -241,7 +241,7 @@ index f47ecd3..c92eb6f 100644
  
  export class BaseSequenceChild extends EventTarget {
    constructor(
-@@ -303,6 +312,80 @@ export class BaseInsertionControl {
+@@ -303,6 +312,81 @@ export class BaseInsertionControl {
    }
  }
  
@@ -296,7 +296,8 @@ index f47ecd3..c92eb6f 100644
 +  Object.assign(dragged, { clientX, clientY });
 +  const { child } = dragged;
 +  const over = document.elementFromPoint(clientX, clientY);
-+  let sequenceElement = over;
++  // The sequences inside the dragged block are not places for it.
++  let sequenceElement = child.element.contains(over) ? child.element : over;
 +  while (sequenceElement && !sequences.has(sequenceElement)) {
 +    sequenceElement = sequenceElement.parentElement;
 +  }
@@ -322,7 +323,7 @@ index f47ecd3..c92eb6f 100644
  export class BaseSequenceBlock {
    /* eslint-disable @typescript-eslint/no-unused-vars */
    _createChild(
-@@ -473,16 +556,76 @@ export class BaseSequenceBlock {
+@@ -473,16 +557,83 @@ export class BaseSequenceBlock {
    }
  
    initDragNDrop() {
@@ -397,15 +398,22 @@ index f47ecd3..c92eb6f 100644
 +          this.moveBlock(child.index, newDraggableIndex);
 +        } else if (isDropped) {
 +          const sequence = sequences.get(to);
-+          sequence.receiveBlock(
-+            child,
-+            newDraggableIndex,
-+            blockDefs.get(sequence),
-+          );
++          try {
++            sequence.receiveBlock(
++              child,
++              newDraggableIndex,
++              blockDefs.get(sequence),
++            );
++          } catch (error) {
++            // Report it once Sortable has finished, or it could not drag anything else.
++            setTimeout(() => {
++              throw error;
++            });
++          }
          }
        },
        setData: (dataTransfer) => {
-@@ -491,6 +634,137 @@ export class BaseSequenceBlock {
+@@ -491,6 +642,137 @@ export class BaseSequenceBlock {
      });
    }
  
@@ -545,10 +553,10 @@ index f47ecd3..c92eb6f 100644
      const inserterToMove = this.inserters[oldIndex];
 diff --git a/client/src/components/StreamField/blocks/BaseSequenceBlock.test.js b/client/src/components/StreamField/blocks/BaseSequenceBlock.test.js
 new file mode 100644
-index 0000000..fdfa87d
+index 0000000..8acbc01
 --- /dev/null
 +++ b/client/src/components/StreamField/blocks/BaseSequenceBlock.test.js
-@@ -0,0 +1,413 @@
+@@ -0,0 +1,449 @@
 +import $ from 'jquery';
 +import ReactDOM from 'react-dom';
 +/* eslint-disable no-underscore-dangle */
@@ -750,6 +758,42 @@ index 0000000..fdfa87d
 +      };
 +      expectNothingChanged(source, target);
 +      error.mockRestore();
++    });
++
++    it('should restore everything if a cell of a table fails to render', () => {
++      const { render: originalRender } = blockDef;
++      blockDef.render = (...args) => {
++        const block = originalRender.apply(blockDef, args);
++        return {
++          ...block,
++          rows: [
++            {
++              blocks: [
++                block,
++                Object.assign(Object.create(block), { widget: null }),
++              ],
++            },
++          ],
++        };
++      };
++      expectNothingChanged(source, target);
++    });
++
++    it('should report the error once the drag is over', () => {
++      jest.useFakeTimers();
++      const { onStart, onEnd } = source.sortable.options;
++      blockDef.render = () => {
++        throw new Error('broken');
++      };
++      onStart({ item: source.children[0].element });
++      onEnd({
++        to: target.sequenceContainer.get(0),
++        newDraggableIndex: 0,
++        originalEvent: { type: 'drop' },
++      });
++      expect(ids(source)).toEqual(['1']);
++      expect(() => jest.runAllTimers()).toThrow('broken');
++      jest.useRealTimers();
 +    });
 +
 +    it('should restore everything if the block itself fails to render', () => {
