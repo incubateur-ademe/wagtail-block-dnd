@@ -27,6 +27,7 @@ class ColumnBlock(blocks.StreamBlock):
     plain = blocks.RichTextBlock()
     table = TypedTableBlock([("text", blocks.CharBlock())])
     card = VerticalCardBlock()
+    color = blocks.ChoiceBlock(choices=[("red", "Red")], required=False)
 
 
 class MultiColumnsBlock(blocks.StructBlock):
@@ -45,6 +46,12 @@ class ArticlePage(Page):
             ("paragraph", blocks.RichTextBlock(label="Rich text")),
             ("plain", blocks.RichTextBlock(features=["bold"])),
             ("card", CardBlock()),
+            (
+                "color",
+                blocks.ChoiceBlock(
+                    choices=[("red", "Red"), ("blue", "Blue")], required=False
+                ),
+            ),
             (
                 "table",
                 TypedTableBlock(

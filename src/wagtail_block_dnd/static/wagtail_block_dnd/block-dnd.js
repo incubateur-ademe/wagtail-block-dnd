@@ -43,6 +43,28 @@
         return (sourceOptions[kind] || []).every(({ type }) => available.includes(type));
       });
 
+    /** The values that a widget made of options, radio buttons or checkboxes can take. */
+    const getChoices = ({ html = '' } = {}) => {
+      const template = document.createElement('template');
+      template.innerHTML = html;
+      return Array.from(
+        template.content.querySelectorAll(
+          'option, [type="radio"], [type="checkbox"]',
+        ),
+        ({ value }) => value,
+      );
+    };
+
+    /** Whether the selected choices of a widget are available in another one. */
+    const hasSelectedChoices = (source, target, state) => {
+      if (!source?.html || source.html === target?.html) return true;
+      const selected = [].concat(state ?? []);
+      const available = getChoices(target);
+      return getChoices(source)
+        .filter((value) => selected.includes(value))
+        .every((value) => available.includes(value));
+    };
+
     /**
      * Whether a block can be re-created from its state under another definition without
      * losing anything: both must come from the same Python class, and so must all the
@@ -89,36 +111,66 @@
 
       // TypedTableBlock
       if (source.childBlockDefs) {
-        const available = target.childBlockDefs.map(({ name }) => name);
-        return (state?.columns || []).every(({ type }) => available.includes(type));
+        const find = (def, type) => def.childBlockDefs.find((c) => c.name === type);
+        return (state?.columns || []).every(({ type }, i) => {
+          const targetChild = find(target, type);
+          return (
+            !!targetChild &&
+            state.rows.every(({ values }) =>
+              isCompatible(find(source, type), targetChild, values[i]),
+            )
+          );
+        });
       }
 
       // FieldBlock and StaticBlock
-      return hasAllFormats(source.widget?.options, target.widget?.options);
+      return (
+        hasAllFormats(source.widget?.options, target.widget?.options) &&
+        hasSelectedChoices(source.widget, target.widget, state)
+      );
     };
 
     /* ── CommentApp ───────────────────────────────────────────────────────────── */
 
-    /** Move the comments of a content path, and of everything under it, to another one. */
+    const selectCommentsUnderContentPath = (state, contentPath) =>
+      [...state.comments.comments.values()].filter(
+        ({ contentpath, deleted, resolved }) =>
+          !deleted &&
+          !resolved &&
+          (contentpath === contentPath || contentpath.startsWith(`${contentPath}.`)),
+      );
+
+    /** Move the active comments of a content path, and of everything under it, to another one. */
     const moveContentPath = (commentApp, oldContentPath, newContentPath) => {
-      commentApp.store
-        .getState()
-        .comments.comments.forEach(({ contentpath, localId }) => {
-          if (
-            contentpath === oldContentPath ||
-            contentpath.startsWith(`${oldContentPath}.`)
-          ) {
-            commentApp.store.dispatch({
-              type: 'update-comment',
-              commentId: localId,
-              update: {
-                contentpath: newContentPath + contentpath.slice(oldContentPath.length),
-                // The field at the new content path will provide its own annotation.
-                annotation: null,
-              },
-            });
-          }
+      selectCommentsUnderContentPath(
+        commentApp.store.getState(),
+        oldContentPath,
+      ).forEach(({ contentpath, localId }) => {
+        commentApp.store.dispatch({
+          type: 'update-comment',
+          commentId: localId,
+          update: {
+            contentpath: newContentPath + contentpath.slice(oldContentPath.length),
+            // The field at the new content path will provide its own annotation.
+            annotation: null,
+          },
         });
+      });
+    };
+
+    /**
+     * Whether the user may move the comments of a content path, and of everything under it.
+     * As checked on the server, other users' comments have to stay in the same model field.
+     */
+    const canMoveContentPath = (commentApp, oldContentPath, newContentPath) => {
+      const state = commentApp.store.getState();
+      const isSameField =
+        oldContentPath.split('.')[0] === newContentPath.split('.')[0];
+      return selectCommentsUnderContentPath(state, oldContentPath).every(
+        ({ author }) =>
+          !!newContentPath &&
+          (isSameField || (!!author && author.id === state.settings.user?.id)),
+      );
     };
 
     /* ── DraftailRichTextArea ─────────────────────────────────────────────────── */
@@ -155,7 +207,7 @@
     /** How long to hover over a collapsed block while dragging before it expands. */
     const EXPAND_DELAY = 500;
 
-    /** The child being dragged, its state, and its definition in each sequence it was tried in. */
+    /** The child being dragged, and its definition in each sequence it was tried in. */
     let dragged = null;
 
     /** The sequence of each container element. */
@@ -183,14 +235,29 @@
         : null;
     };
 
+    /** Show whether dropping the block now would leave it where it was. */
+    const setCancelled = (isCancelled) => {
+      dragged.isCancelled = isCancelled;
+      dragged.child.element.classList.toggle('c-sf-drop-cancelled', isCancelled);
+    };
+
     /**
-     * While dragging, expand a collapsed block when the pointer rests on it, if the dragged
-     * block has a place inside.
+     * While dragging, keep track of whether the pointer left the sequence the block was moved to,
+     * and expand a collapsed block when it rests on it, if the dragged block has a place inside.
      */
-    const expandOnHover = ({ clientX, clientY }) => {
-      const panel = document
-        .elementFromPoint(clientX, clientY)
-        ?.closest('[data-panel]');
+    const trackPointer = ({ clientX, clientY }) => {
+      // The page can shift under a still pointer: only moving it can cancel what is shown.
+      if (dragged.clientX === clientX && dragged.clientY === clientY) return;
+      Object.assign(dragged, { clientX, clientY });
+      const { child } = dragged;
+      const over = document.elementFromPoint(clientX, clientY);
+      const sequenceElement = child.element.parentElement;
+      setCancelled(
+        sequenceElement !== child.sequence.sequenceContainer.get(0) &&
+          !sequenceElement.contains(over),
+      );
+
+      const panel = over?.closest('[data-panel]');
       if (panel === dragged.hovered?.panel) return;
       clearTimeout(dragged.hovered?.timeout);
       dragged.hovered = { panel };
@@ -220,44 +287,51 @@
             // Accept blocks from other sequences, if they can be one of ours.
             put: () => this._canReceiveDragged(),
           },
-          // Swap with a block halfway through it, so the sequences inside it can be reached.
-          invertSwap: true,
           // Only drag blocks, not insertion controls or the hidden leftovers of deleted blocks.
           draggable: '[data-streamfield-child]:not([aria-hidden])',
           onStart: ({ item }) => {
             const child = this.children.find(({ element }) => element === item);
-            dragged = { child, state: child.block.getState(), blockDefs: new Map() };
+            dragged = { child, blockDefs: new Map() };
             toggleDropZones(true);
             // Capture these events, as Sortable stops their propagation.
-            document.addEventListener('dragover', expandOnHover, true);
-            document.addEventListener('pointermove', expandOnHover, true);
+            document.addEventListener('dragover', trackPointer, true);
+            document.addEventListener('pointermove', trackPointer, true);
           },
-          onMove: ({ related }, { clientY }) => {
-            if (!getExpandableToggle(related)) return true;
-            // Keep the middle of the block to rest on it: only swap close to its edges.
+          onMove: ({ related, willInsertAfter }, { clientY }) => {
+            // Leave room to reach the places inside a block: only swap when almost past it.
+            if (!related.querySelector('.c-sf-drop-zone')) return true;
             const { top, height } = related.getBoundingClientRect();
-            return Math.abs((clientY - top) / height - 0.5) > 0.25;
+            const position = (clientY - top) / height;
+            return willInsertAfter ? position > 0.75 : position < 0.25;
           },
-          onEnd: ({ to, newDraggableIndex }) => {
-            const { child, hovered } = dragged;
+          onChange: () => setCancelled(false),
+          onEnd: ({ to, newDraggableIndex, originalEvent }) => {
+            const { child, blockDefs, isCancelled, hovered } = dragged;
+            // Not a "drop" if the user pressed Escape or left the window.
+            const isDropped =
+              !isCancelled &&
+              !['dragend', 'pointercancel', 'touchcancel'].includes(
+                originalEvent?.type,
+              );
+            setCancelled(false);
             clearTimeout(hovered?.timeout);
+            document.removeEventListener('dragover', trackPointer, true);
+            document.removeEventListener('pointermove', trackPointer, true);
             toggleDropZones(false);
-            document.removeEventListener('dragover', expandOnHover, true);
-            document.removeEventListener('pointermove', expandOnHover, true);
+            dragged = null;
 
+            // Sortable moved the element: put it back, for our methods to move it with its inserter.
+            $(child.element).insertAfter(this.inserters[child.index].element);
             if (to === container) {
               this.moveBlock(child.index, newDraggableIndex);
-            } else {
-              // Sortable moved the element, but the block has to be created again: put it back.
-              $(child.element).insertAfter(this.inserters[child.index].element);
+            } else if (isDropped) {
               const sequence = sequences.get(to);
               sequence.receiveBlock(
                 child,
                 newDraggableIndex,
-                dragged.blockDefs.get(sequence),
+                blockDefs.get(sequence),
               );
             }
-            dragged = null;
           },
         };
         Object.entries(options).forEach(([name, value]) => {
@@ -267,11 +341,42 @@
 
       _canReceiveDragged() {
         if (!dragged) return false;
-        const { child, state, blockDefs } = dragged;
+        const { child, blockDefs } = dragged;
+        if (child.sequence === this) return true;
         if (!blockDefs.has(this)) {
-          blockDefs.set(this, this.getBlockDefForChild(child, state));
+          let blockDef;
+          try {
+            dragged.state ??= child.block.getState();
+            if (this._canReceiveComments(child)) {
+              blockDef = this.getBlockDefForChild(child, dragged.state);
+            }
+          } catch {
+            // A widget that cannot provide its state: the block can only move among its siblings.
+          }
+          blockDefs.set(this, blockDef);
         }
         return !!blockDefs.get(this);
+      },
+
+      _getChildContentPath(id) {
+        const contentPath = window.comments?.getContentPath(
+          this.sequenceContainer.get(0),
+        );
+        return contentPath ? `${contentPath}.${id}` : '';
+      },
+
+      /** Whether the comments of a child of another sequence can follow it into this one. */
+      _canReceiveComments(child) {
+        const commentApp = window.comments?.commentApp;
+        return (
+          !commentApp ||
+          !child.getContentPath() ||
+          canMoveContentPath(
+              commentApp,
+              child.getContentPath(),
+              this._getChildContentPath(child.id),
+            )
+        );
       },
 
       /**
@@ -284,13 +389,15 @@
 
       /** Find the definition that a child of another sequence would have in this one. */
       getBlockDefForChild(child, state = child.block.getState()) {
-        return this.getBlockGroups()
+        const matches = this.getBlockGroups()
           .flatMap(([, blockDefs]) => blockDefs)
-          .find(
+          .filter(
             (blockDef) =>
               this.isSameType(child, blockDef) &&
               isCompatible(child.blockDef, blockDef, state),
           );
+        // A child of a ListBlock has no name to choose between several blocks of its class.
+        return matches.length === 1 ? matches[0] : undefined;
       },
 
       /**
@@ -301,35 +408,62 @@
        */
       receiveBlock(child, index, blockDef = this.getBlockDefForChild(child)) {
         const state = child.block.getState();
-        const oldContentPath = child.getContentPath();
+        const id = child.id || crypto.randomUUID();
         const collapsed =
           child.toggleElement.getAttribute('aria-expanded') === 'false';
+
+        // Move the comments first, for the new fields to find them.
+        const commentApp = window.comments?.commentApp;
+        const oldContentPath = child.getContentPath();
+        const newContentPath = this._getChildContentPath(id);
+        const hasComments = commentApp && oldContentPath && newContentPath;
+        if (hasComments) moveContentPath(commentApp, oldContentPath, newContentPath);
 
         // Both blocks have the same DOM ids: take the original out while creating the new one.
         const placeholder = document.createElement('div');
         child.element.replaceWith(placeholder);
+        const elements = Array.from(this.sequenceContainer.get(0).children);
         let newChild;
         try {
-          newChild = this._insert(
-            blockDef,
-            state,
-            child.id || crypto.randomUUID(),
-            index,
-            { collapsed },
-          );
+          newChild = this._insert(blockDef, state, id, index, { collapsed });
+          // Fields that failed to render have no state.
+          newChild.block.getState();
+        } catch (error) {
+          this._undoInsert(index, newChild, elements);
+          if (hasComments) moveContentPath(commentApp, newContentPath, oldContentPath);
+          throw error;
         } finally {
           placeholder.replaceWith(child.element);
         }
 
-        const newContentPath = newChild.getContentPath();
-        const commentApp = window.comments?.commentApp;
-        if (oldContentPath && newContentPath && commentApp) {
-          moveContentPath(commentApp, oldContentPath, newContentPath);
-        }
         child.sequence.deleteBlock(child.index);
+        // Unmount the editors of the original, which would still handle its comments.
+        child.element
+          .querySelectorAll('[data-draftail-editor-wrapper]')
+          .forEach((wrapper) => window.ReactDOM.unmountComponentAtNode(wrapper));
         // The server only needs to know that the original is deleted.
         child.element.replaceChildren(child.deletedInput.get(0));
         return newChild;
+      },
+
+      /** Restore the sequence after an insertion that failed, wherever it stopped. */
+      _undoInsert(index, child, elements) {
+        if (child) {
+          this.children.splice(index, 1);
+          this.inserters.splice(index + 1, 1);
+        }
+        Array.from(this.sequenceContainer.get(0).children)
+          .filter((element) => !elements.includes(element))
+          .forEach((element) => element.remove());
+        this.blockCounter -= 1;
+        this.countInput.val(this.blockCounter);
+        this.inserters.forEach((inserter, i) => inserter.setIndex(i));
+        this.children.forEach((sibling, i) => {
+          sibling.setIndex(i);
+          if (i === 0) sibling.disableMoveUp();
+          if (i === this.children.length - 1) sibling.disableMoveDown();
+        });
+        this.blockCountChanged();
       },
     });
   }

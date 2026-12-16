@@ -25,7 +25,9 @@ The first two can be proposed on their own.
 |---|---|
 | Sortable's own `group` option, no new interface | #12790 already uses Sortable |
 | Same type name **and** same class | The rule wanted in #8339: a `heading` must not become a `quote` because both are a `CharBlock` |
-| A place that does not accept the block ignores it | What #8339 expects from drag and drop |
+| A place that does not accept the block ignores it, and dropping it there cancels | What #8339 expects from drag and drop |
+| Other users' comments stay in their field | The server already refuses to save them elsewhere |
+| Siblings swap as before | Only a block with a place inside waits for the pointer to be almost past it |
 | Too many blocks shows an error instead of refusing | What the "+" button does |
 | The block is created again from its state, its id kept | Field names depend on the position, and "Duplicate" works this way |
 
@@ -37,8 +39,8 @@ Only the package accepts another name when the label is the same.
   [WCAG 2.5.7](https://www.w3.org/WAI/WCAG22/Understanding/dragging-movements.html) asks for.
   A "Move to…" action could come with the feature or after it.
 - `meta.blockClass` sends the dotted path of block classes to the editor.
-- `invertSwap` makes blocks swap at their middle, among siblings too. Without it, a block
-  jumps over a nested sequence before the pointer can reach it.
+- Field names, ids and React editors are tied to a position, so the block is created again. If
+  that fails, `_undoInsert` puts the sequence back as it was.
 
 ## Before opening a pull request
 

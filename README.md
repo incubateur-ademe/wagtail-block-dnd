@@ -13,7 +13,9 @@ button from the hero to the body:
   inside;
 - blocks make room as you drag, as they already do among siblings;
 - resting on a collapsed block for half a second opens it;
-- comments follow the block, and so does its id.
+- comments follow the block, and so does its id;
+- pressing <kbd>Esc</kbd>, or moving on to a place that does not accept the block, leaves it in
+  its parent: it fades to show it.
 
 It is a backport of a change written for Wagtail itself, see [upstream/](upstream/README.md).
 
@@ -27,7 +29,11 @@ Wherever nothing would be lost:
 - if no block has the same name, one with the **same class and the same label** will do.
   Sites Conformes' rich text is a `paragraph` in the page body and a `text` in a column, and
   editors see "Texte riche" in both;
-- a rich text block only goes where its editor has at least the same formats.
+- a rich text block only goes where its editor has at least the same formats, and a choice
+  block where its selected choices exist;
+- an item of a list only goes into a stream that has a single block of its class;
+- its comments must be able to follow: Wagtail has none inside an inline panel, and does not let
+  users move each other's comments to another field.
 
 Above `max_num` or `block_counts`, Wagtail shows its usual error, as when adding a block.
 
@@ -56,8 +62,10 @@ No migration, no setting. Requires Wagtail 7.4 or later.
 - Moves are within one edit form. To copy a block to another page, see
   [wagtail-block-clipboard](https://github.com/incubateur-ademe/wagtail-block-clipboard);
   both packages can be installed together.
-- The options of a choice block or the page types of a chooser are not compared: the
-  validation on save reports a value the target does not accept.
+- The page types of a chooser, or limits such as `max_length`, are not compared: the validation
+  on save reports a value the target does not accept.
+- Wagtail's autosave can miss a move, with or without this package, when another autosave is
+  running at that moment. Save before leaving the page.
 - There is no keyboard equivalent for moving a block to another parent yet. Wagtail's "Move
   up" and "Move down" buttons still work among siblings.
 - Validation errors shown on a block disappear when it moves, until the next save.

@@ -16,7 +16,10 @@ def expose_block_class(adapter_class):
         args = js_args(self, block)
         # The meta dict is the last argument of every block adapter.
         # wagtail-block-clipboard sets the same key to the same value.
-        args[-1]["blockClass"] = f"{type(block).__module__}.{type(block).__qualname__}"
+        if isinstance(args[-1], dict):
+            args[-1]["blockClass"] = (
+                f"{type(block).__module__}.{type(block).__qualname__}"
+            )
         return args
 
     adapter_class.js_args = js_args_with_block_class

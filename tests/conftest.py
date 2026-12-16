@@ -40,7 +40,8 @@ class Editor:
         handle.hover()
         self.page.mouse.down()
         box = handle.bounding_box()
-        self.page.mouse.move(box["x"] + 12, box["y"] + 12, steps=4)
+        self.x, self.y = box["x"] + 12, box["y"] + 12
+        self.page.mouse.move(self.x, self.y, steps=4)
         self.page.wait_for_selector(".sortable-ghost")
 
     def ghost_position(self, container):
@@ -59,7 +60,12 @@ class Editor:
         make room on the way, so aim again until it is there."""
         for _ in range(12):
             if self.ghost_position(container) == index:
-                return True
+                # The blocks may still make room: check that it stays there.
+                self.page.wait_for_timeout(250)
+                self.page.mouse.move(self.x, self.y)
+                self.page.wait_for_timeout(100)
+                if self.ghost_position(container) == index:
+                    return True
             others = container.locator(
                 "> [data-streamfield-child]:not([aria-hidden]):not(.sortable-ghost)"
             )
@@ -78,6 +84,7 @@ class Editor:
             x = box["x"] + box["width"] / 2
             self.page.mouse.move(x, y, steps=5)
             self.page.mouse.move(x + 1, y)
+            self.x, self.y = x + 2, y
             self.page.wait_for_timeout(250)  # Sortable's animation
         return self.ghost_position(container) == index
 
@@ -149,7 +156,9 @@ def open_editor(page, live_server, client, settings):
             instance=model(title="Article", slug="article", **streams)
         )
         instance.save_revision()
-        return Editor(page, live_server, instance)
+        editor = Editor(page, live_server, instance)
+        editor.problems = problems
+        return editor
 
     yield open_editor
     assert problems == []

@@ -252,6 +252,119 @@ def test_comments_follow_the_block(open_editor):
     assert comment.contentpath == "body.m2.columns.v1.title"
 
 
+def test_comment_of_another_user_stays_in_its_field(open_editor):
+    """The server refuses to save it in another field: the page could not be saved."""
+    editor = open_editor(
+        ArticlePage, body=[multicolumns("m1")], collapsed=[multicolumns("m2")]
+    )
+    other = get_user_model().objects.create_user("other", "other@example.com", "x")
+    Comment.objects.create(
+        page=editor.instance, user=other, text="Hi", contentpath="body.m1.title"
+    )
+    editor.instance.save_revision()
+    editor.page.reload()
+    editor.page.wait_for_selector("[data-streamfield-child]")
+    editor.grab("m1")
+    assert editor.is_drop_zone(editor.container("body"))
+    assert not editor.is_drop_zone(editor.container("collapsed"))
+    editor.drop()
+    editor.grab("m2")
+    assert editor.is_drop_zone(editor.container("body"))
+    editor.drop()
+
+
+def test_comment_stays_anchored_after_moving_back(open_editor):
+    card = {"type": "card", "id": "v1", "value": {"title": "Card", "text": ""}}
+    editor = open_editor(
+        ArticlePage, body=[multicolumns("m1", card), multicolumns("m2")]
+    )
+    Comment.objects.create(
+        page=editor.instance,
+        user=get_user_model().objects.get(),
+        text="Hi",
+        contentpath="body.m1.columns.v1.title",
+    )
+    editor.instance.save_revision()
+    editor.page.reload()
+    editor.page.wait_for_selector("[data-streamfield-child]")
+    icon = editor.block("v1").locator(
+        "[data-annotation], .w-field__comment-button--focus"
+    )
+    count = icon.count()
+    assert count
+    editor.drag("v1", editor.container("body", "m2", "columns"), 0)
+    assert icon.count() == count
+    editor.drag("v1", editor.container("body", "m1", "columns"), 0)
+    assert icon.count() == count
+
+
+def test_choice_missing_from_the_target_is_not_erased(open_editor):
+    def color(block_id, value):
+        return {"type": "color", "id": block_id, "value": value}
+
+    editor = open_editor(
+        ArticlePage, body=[color("r", "red"), color("b", "blue"), multicolumns("m1")]
+    )
+    columns = editor.container("body", "m1", "columns")
+    editor.grab("b")
+    assert not editor.is_drop_zone(columns)
+    editor.drop()
+    editor.drag("r", columns, 0)
+    blue, (_, _, value) = raw(editor.save().body)
+    assert blue == ("color", "b", "blue")
+    assert [(b["id"], b["value"]) for b in value["columns"]] == [("r", "red")]
+
+
+def test_dropping_where_the_block_is_refused_changes_nothing(open_editor):
+    card = {"type": "card", "id": "v1", "value": {"title": "Card", "text": ""}}
+    editor = open_editor(
+        ArticlePage,
+        body=[multicolumns("m1", card), multicolumns("m2"), paragraph("p1")],
+    )
+    editor.grab("v1")
+    assert editor.hover(editor.container("body", "m2", "columns"), 0)
+    box = editor.block("p1").bounding_box()
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    editor.page.mouse.move(x, y, steps=5)
+    editor.page.mouse.move(x + 3, y)
+    editor.page.wait_for_selector(".c-sf-drop-cancelled")
+    editor.drop()
+    assert editor.page.locator(".c-sf-drop-cancelled").count() == 0
+    first, second, _ = raw(editor.save().body)
+    assert [b["id"] for b in first[2]["columns"]] == ["v1"]
+    assert second[2]["columns"] == []
+
+
+def test_block_is_kept_when_it_cannot_be_created(open_editor):
+    editor = open_editor(
+        ArticlePage, body=[paragraph("p1", "Kept"), multicolumns("m1")]
+    )
+    editor.page.evaluate(
+        """() => {
+            window.draftail.DraftailRichTextArea.prototype.render = () => {
+                throw new Error("broken widget");
+            };
+        }"""
+    )
+    editor.drag("p1", editor.container("body", "m1", "columns"), 0)
+    assert len(editor.problems) == 1
+    editor.problems.clear()
+    (_, block_id, text), (_, _, value) = raw(editor.save().body)
+    assert block_id == "p1"
+    assert "Kept" in text
+    assert value["columns"] == []
+
+
+def test_escape_leaves_the_block_in_its_parent(open_editor):
+    editor = open_editor(ArticlePage, body=[paragraph("p1"), multicolumns("m1")])
+    editor.grab("p1")
+    assert editor.hover(editor.container("body", "m1", "columns"), 0)
+    editor.page.keyboard.press("Escape")
+    editor.page.wait_for_selector(".sortable-ghost", state="detached")
+    editor.page.mouse.up()
+    assert [i for _, i, _ in raw(editor.save().body)] == ["p1", "m1"]
+
+
 def test_inline_comments_follow_the_block(open_editor):
     text = {"type": "text", "id": "t1", "value": "<p>Hello world</p>"}
     editor = open_editor(
@@ -315,8 +428,9 @@ def test_touch(open_editor):
     touch("touchStart", (x, y))
     for step in range(1, 4):
         touch("touchMove", (x, y + 10 * step))
-    touch("touchMove", center(gap))
-    touch("touchMove", center(gap))
+    target = center(gap)
+    touch("touchMove", target)
+    touch("touchMove", target)
     touch("touchEnd")
     ((_, _, value),) = raw(editor.save().body)
     assert [b["id"] for b in value["columns"]] == ["p1"]

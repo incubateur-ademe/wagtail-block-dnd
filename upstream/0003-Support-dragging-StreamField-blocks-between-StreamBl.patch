@@ -9,16 +9,17 @@ All the sequences of a form now share a Sortable group. A sequence accepts a blo
 See #8339 and #9757.
 ---
  CHANGELOG.txt                                 |   1 +
- client/src/components/CommentApp/main.test.ts |  27 +++
- client/src/components/CommentApp/main.tsx     |  23 ++
+ client/src/components/CommentApp/main.test.ts |  68 ++++
+ client/src/components/CommentApp/main.tsx     |  35 ++
+ .../components/CommentApp/selectors/index.ts  |  13 +
  .../components/StreamField/StreamField.scss   |   1 +
- .../StreamField/blocks/BaseSequenceBlock.js   | 174 +++++++++++++-
- .../blocks/BaseSequenceBlock.test.js          | 227 ++++++++++++++++++
- .../StreamField/blocks/compatibility.js       |  68 ++++++
- .../StreamField/blocks/compatibility.test.js  |  99 ++++++++
- .../scss/components/c-sf-drop-zone.scss       |  19 ++
+ .../StreamField/blocks/BaseSequenceBlock.js   | 255 +++++++++++++-
+ .../blocks/BaseSequenceBlock.test.js          | 326 ++++++++++++++++++
+ .../StreamField/blocks/compatibility.js       | 101 ++++++
+ .../StreamField/blocks/compatibility.test.js  | 136 ++++++++
+ .../scss/components/c-sf-drop-zone.scss       |  24 ++
  docs/releases/8.2.md                          |   4 +
- docs/topics/streamfield.md                    |  29 +++
+ docs/topics/streamfield.md                    |  32 ++
  wagtail/blocks/base.py                        |   8 +
  wagtail/blocks/field_block.py                 |   1 +
  wagtail/blocks/list_block.py                  |   1 +
@@ -30,7 +31,7 @@ See #8339 and #9757.
  wagtail/contrib/typed_table_block/tests.py    |   1 +
  wagtail/snippets/tests/test_chooser_block.py  |   2 +
  wagtail/tests/test_blocks.py                  |  40 +++
- 22 files changed, 724 insertions(+), 6 deletions(-)
+ 23 files changed, 1048 insertions(+), 6 deletions(-)
  create mode 100644 client/src/components/CommentApp/main.test.ts
  create mode 100644 client/src/components/StreamField/blocks/BaseSequenceBlock.test.js
  create mode 100644 client/src/components/StreamField/blocks/compatibility.js
@@ -51,10 +52,10 @@ index cd8f5d6..e30116c 100644
   * Update Docker configuration to run migrations separately from server startup (Anshu Raj Bisoyi)
 diff --git a/client/src/components/CommentApp/main.test.ts b/client/src/components/CommentApp/main.test.ts
 new file mode 100644
-index 0000000..3c35f6b
+index 0000000..08253b9
 --- /dev/null
 +++ b/client/src/components/CommentApp/main.test.ts
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,68 @@
 +import { addComment } from './actions/comments';
 +import { CommentApp } from './main';
 +import { newComment } from './state/comments';
@@ -82,40 +83,124 @@ index 0000000..3c35f6b
 +    ]);
 +  });
 +});
++
++describe('CommentApp.canMoveContentPath', () => {
++  const author = (id: number) => ({
++    id,
++    type: 'user',
++    firstName: '',
++    lastName: '',
++    name: '',
++    avatarUrl: '',
++  });
++  const withComment = (id: number, extra = {}) => {
++    const app = new CommentApp();
++    app.setUser(1, new Map([['1', author(1)]] as any));
++    app.store.dispatch(
++      addComment({
++        ...newComment('body.1', '', 1, null, author(id) as any, 0, {}),
++        ...extra,
++      }),
++    );
++    return app;
++  };
++
++  it("should keep other users' comments in the same field", () => {
++    const app = withComment(2);
++    expect(app.canMoveContentPath('body.1', 'body.2.1')).toBe(true);
++    expect(app.canMoveContentPath('body.1', 'hero.1')).toBe(false);
++    expect(withComment(1).canMoveContentPath('body.1', 'hero.1')).toBe(true);
++  });
++
++  it('should refuse a place without comments, unless there are none', () => {
++    expect(withComment(1).canMoveContentPath('body.1', '')).toBe(false);
++    expect(withComment(1).canMoveContentPath('body.2', '')).toBe(true);
++  });
++
++  it('should ignore deleted and resolved comments', () => {
++    ['deleted', 'resolved'].forEach((key) => {
++      const app = withComment(2, { [key]: true });
++      expect(app.canMoveContentPath('body.1', 'hero.1')).toBe(true);
++    });
++  });
++});
 diff --git a/client/src/components/CommentApp/main.tsx b/client/src/components/CommentApp/main.tsx
-index 6ff978c..dcdb227 100644
+index 6ff978c..5d28be4 100644
 --- a/client/src/components/CommentApp/main.tsx
 +++ b/client/src/components/CommentApp/main.tsx
-@@ -283,6 +283,29 @@ export class CommentApp {
+@@ -20,6 +20,7 @@ import {
+   selectCommentFactory,
+   selectComments,
+   selectCommentsForContentPathFactory,
++  selectCommentsUnderContentPath,
+   selectFocused,
+   selectIsDirty,
+ } from './selectors';
+@@ -283,6 +284,40 @@ export class CommentApp {
      );
    }
  
 +  /**
-+   * Move the comments of a content path, and of everything under it, to another one.
++   * Move the active comments of a content path, and of everything under it, to another one.
 +   */
 +  moveContentPath(oldContentPath: string, newContentPath: string) {
-+    selectComments(this.store.getState()).forEach(
-+      ({ contentpath, localId }) => {
-+        if (
-+          contentpath === oldContentPath ||
-+          contentpath.startsWith(`${oldContentPath}.`)
-+        ) {
-+          this.store.dispatch(
-+            updateComment(localId, {
-+              contentpath:
-+                newContentPath + contentpath.slice(oldContentPath.length),
-+              // The field at the new content path will provide its own annotation.
-+              annotation: null,
-+            }),
-+          );
-+        }
-+      },
++    selectCommentsUnderContentPath(
++      this.store.getState(),
++      oldContentPath,
++    ).forEach(({ contentpath, localId }) => {
++      this.store.dispatch(
++        updateComment(localId, {
++          contentpath:
++            newContentPath + contentpath.slice(oldContentPath.length),
++          // The field at the new content path will provide its own annotation.
++          annotation: null,
++        }),
++      );
++    });
++  }
++
++  /**
++   * Whether the user may move the comments of a content path, and of everything under it.
++   * As checked on the server, other users' comments have to stay in the same model field.
++   */
++  canMoveContentPath(oldContentPath: string, newContentPath: string) {
++    const state = this.store.getState();
++    const isSameField =
++      oldContentPath.split('.')[0] === newContentPath.split('.')[0];
++    return selectCommentsUnderContentPath(state, oldContentPath).every(
++      ({ author }) =>
++        !!newContentPath &&
++        (isSameField || (!!author && author.id === state.settings.user?.id)),
 +    );
 +  }
 +
    loadData(
      {
        comments: initialComments,
+diff --git a/client/src/components/CommentApp/selectors/index.ts b/client/src/components/CommentApp/selectors/index.ts
+index 0dc00d6..cb2a90d 100644
+--- a/client/src/components/CommentApp/selectors/index.ts
++++ b/client/src/components/CommentApp/selectors/index.ts
+@@ -17,6 +17,19 @@ export function selectCommentsForContentPathFactory(contentpath: string) {
+   );
+ }
+ 
++export function selectCommentsUnderContentPath(
++  state: State,
++  contentPath: string,
++) {
++  return [...selectComments(state).values()].filter(
++    ({ contentpath, deleted, resolved }) =>
++      !deleted &&
++      !resolved &&
++      (contentpath === contentPath ||
++        contentpath.startsWith(`${contentPath}.`)),
++  );
++}
++
+ export function selectCommentFactory(localId: number) {
+   return createSelector(selectComments, (comments) => {
+     const comment = comments.get(localId);
 diff --git a/client/src/components/StreamField/StreamField.scss b/client/src/components/StreamField/StreamField.scss
 index 784db5d..baedd72 100644
 --- a/client/src/components/StreamField/StreamField.scss
@@ -127,10 +212,18 @@ index 784db5d..baedd72 100644
  .c-sf-block__title {
    @apply w-help-text;
 diff --git a/client/src/components/StreamField/blocks/BaseSequenceBlock.js b/client/src/components/StreamField/blocks/BaseSequenceBlock.js
-index f47ecd3..3f4bba3 100644
+index f47ecd3..5a4a79c 100644
 --- a/client/src/components/StreamField/blocks/BaseSequenceBlock.js
 +++ b/client/src/components/StreamField/blocks/BaseSequenceBlock.js
-@@ -19,6 +19,13 @@ import {
+@@ -2,6 +2,7 @@
+ 
+ /* global $ */
+ 
++import ReactDOM from 'react-dom';
+ import Sortable from 'sortablejs';
+ import { v4 as uuidv4 } from 'uuid';
+ import {
+@@ -19,6 +20,13 @@ import {
  } from './ActionButtons';
  import { CollapsiblePanel } from './CollapsiblePanel';
  import { StructBlockDefinition } from './StructBlock';
@@ -139,12 +232,12 @@ index f47ecd3..3f4bba3 100644
 +/** How long to hover over a collapsed block while dragging before it expands. */
 +const EXPAND_DELAY = 500;
 +
-+/** The child being dragged, its state, and its definition in each sequence it was tried in. */
++/** The child being dragged, and its definition in each sequence it was tried in. */
 +let dragged = null;
  
  export class BaseSequenceChild extends EventTarget {
    constructor(
-@@ -303,6 +310,52 @@ export class BaseInsertionControl {
+@@ -303,6 +311,67 @@ export class BaseInsertionControl {
    }
  }
  
@@ -173,14 +266,29 @@ index f47ecd3..3f4bba3 100644
 +    : null;
 +};
 +
++/** Show whether dropping the block now would leave it where it was. */
++const setCancelled = (isCancelled) => {
++  dragged.isCancelled = isCancelled;
++  dragged.child.element.classList.toggle('c-sf-drop-cancelled', isCancelled);
++};
++
 +/**
-+ * While dragging, expand a collapsed block when the pointer rests on it, if the dragged
-+ * block has a place inside.
++ * While dragging, keep track of whether the pointer left the sequence the block was moved to,
++ * and expand a collapsed block when it rests on it, if the dragged block has a place inside.
 + */
-+const expandOnHover = ({ clientX, clientY }) => {
-+  const panel = document
-+    .elementFromPoint(clientX, clientY)
-+    ?.closest('[data-panel]');
++const trackPointer = ({ clientX, clientY }) => {
++  // The page can shift under a still pointer: only moving it can cancel what is shown.
++  if (dragged.clientX === clientX && dragged.clientY === clientY) return;
++  Object.assign(dragged, { clientX, clientY });
++  const { child } = dragged;
++  const over = document.elementFromPoint(clientX, clientY);
++  const sequenceElement = child.element.parentElement;
++  setCancelled(
++    sequenceElement !== child.sequence.sequenceContainer.get(0) &&
++      !sequenceElement.contains(over),
++  );
++
++  const panel = over?.closest('[data-panel]');
 +  if (panel === dragged.hovered?.panel) return;
 +  clearTimeout(dragged.hovered?.timeout);
 +  dragged.hovered = { panel };
@@ -197,7 +305,7 @@ index f47ecd3..3f4bba3 100644
  export class BaseSequenceBlock {
    /* eslint-disable @typescript-eslint/no-unused-vars */
    _createChild(
-@@ -473,17 +526,58 @@ export class BaseSequenceBlock {
+@@ -473,16 +542,60 @@ export class BaseSequenceBlock {
    }
  
    initDragNDrop() {
@@ -212,8 +320,6 @@ index f47ecd3..3f4bba3 100644
 +      },
        handle: '[data-streamfield-action="DRAG"]',
        animation: 200,
-+      // Swap with a block halfway through it, so the sequences inside it can be reached.
-+      invertSwap: true,
        // Only drag blocks, not insertion controls or the hidden leftovers of deleted blocks.
        draggable: '[data-streamfield-child]:not([aria-hidden])',
 -      onEnd: (e) => {
@@ -223,56 +329,90 @@ index f47ecd3..3f4bba3 100644
 -          this.moveBlock(oldDraggableIndex, newDraggableIndex);
 +      onStart: ({ item }) => {
 +        const child = this.children.find(({ element }) => element === item);
-+        dragged = {
-+          child,
-+          state: child.block.getState(),
-+          blockDefs: new Map(),
-+        };
++        dragged = { child, blockDefs: new Map() };
 +        toggleDropZones(true);
 +        // Capture these events, as Sortable stops their propagation.
-+        document.addEventListener('dragover', expandOnHover, true);
-+        document.addEventListener('pointermove', expandOnHover, true);
++        document.addEventListener('dragover', trackPointer, true);
++        document.addEventListener('pointermove', trackPointer, true);
 +      },
-+      onMove: ({ related }, { clientY }) => {
-+        if (!getExpandableToggle(related)) return true;
-+        // Keep the middle of the block to rest on it: only swap close to its edges.
++      onMove: ({ related, willInsertAfter }, { clientY }) => {
++        // Leave room to reach the places inside a block: only swap when almost past it.
++        if (!related.querySelector('.c-sf-drop-zone')) return true;
 +        const { top, height } = related.getBoundingClientRect();
-+        return Math.abs((clientY - top) / height - 0.5) > 0.25;
++        const position = (clientY - top) / height;
++        return willInsertAfter ? position > 0.75 : position < 0.25;
 +      },
-+      onEnd: ({ to, newDraggableIndex }) => {
-+        const { child, hovered } = dragged;
++      onChange: () => setCancelled(false),
++      onEnd: ({ to, newDraggableIndex, originalEvent }) => {
++        const { child, blockDefs, isCancelled, hovered } = dragged;
++        // Not a "drop" if the user pressed Escape or left the window.
++        const isDropped =
++          !isCancelled &&
++          !['dragend', 'pointercancel', 'touchcancel'].includes(
++            originalEvent?.type,
++          );
++        setCancelled(false);
 +        clearTimeout(hovered?.timeout);
++        document.removeEventListener('dragover', trackPointer, true);
++        document.removeEventListener('pointermove', trackPointer, true);
 +        toggleDropZones(false);
-+        document.removeEventListener('dragover', expandOnHover, true);
-+        document.removeEventListener('pointermove', expandOnHover, true);
++        dragged = null;
 +
++        // Sortable moved the element: put it back, for our methods to move it with its inserter.
++        $(child.element).insertAfter(this.inserters[child.index].element);
 +        if (to === container) {
 +          this.moveBlock(child.index, newDraggableIndex);
-+        } else {
-+          // Sortable moved the element, but the block has to be created again: put it back.
-+          $(child.element).insertAfter(this.inserters[child.index].element);
++        } else if (isDropped) {
 +          const sequence = sequences.get(to);
 +          sequence.receiveBlock(
 +            child,
 +            newDraggableIndex,
-+            dragged.blockDefs.get(sequence),
++            blockDefs.get(sequence),
 +          );
          }
-+        dragged = null;
        },
        setData: (dataTransfer) => {
-         dataTransfer.setData('application/vnd.wagtail.type', 'sf-block');
-@@ -491,6 +585,74 @@ export class BaseSequenceBlock {
+@@ -491,6 +604,136 @@ export class BaseSequenceBlock {
      });
    }
  
 +  _canReceiveDragged() {
 +    if (!dragged) return false;
-+    const { child, state, blockDefs } = dragged;
++    const { child, blockDefs } = dragged;
++    if (child.sequence === this) return true;
 +    if (!blockDefs.has(this)) {
-+      blockDefs.set(this, this.getBlockDefForChild(child, state));
++      let blockDef;
++      try {
++        dragged.state ??= child.block.getState();
++        if (this._canReceiveComments(child)) {
++          blockDef = this.getBlockDefForChild(child, dragged.state);
++        }
++      } catch {
++        // A widget that cannot provide its state: the block can only move among its siblings.
++      }
++      blockDefs.set(this, blockDef);
 +    }
 +    return !!blockDefs.get(this);
++  }
++
++  _getChildContentPath(id) {
++    const contentPath = window.comments?.getContentPath(
++      this.sequenceContainer.get(0),
++    );
++    return contentPath ? `${contentPath}.${id}` : '';
++  }
++
++  /** Whether the comments of a child of another sequence can follow it into this one. */
++  _canReceiveComments(child) {
++    const commentApp = window.comments?.commentApp;
++    return (
++      !commentApp ||
++      !child.getContentPath() ||
++      commentApp.canMoveContentPath(
++        child.getContentPath(),
++        this._getChildContentPath(child.id),
++      )
++    );
 +  }
 +
 +  /**
@@ -288,13 +428,15 @@ index f47ecd3..3f4bba3 100644
 +   * @returns {object|undefined} - The block definition, or undefined if the child doesn't fit
 +   */
 +  getBlockDefForChild(child, state = child.block.getState()) {
-+    return this.getBlockGroups()
++    const matches = this.getBlockGroups()
 +      .flatMap(([, blockDefs]) => blockDefs)
-+      .find(
++      .filter(
 +        (blockDef) =>
 +          this.isSameType(child, blockDef) &&
 +          isCompatible(child.blockDef, blockDef, state),
 +      );
++    // A child of a ListBlock has no name to choose between several blocks of its class.
++    return matches.length === 1 ? matches[0] : undefined;
 +  }
 +
 +  /**
@@ -305,33 +447,63 @@ index f47ecd3..3f4bba3 100644
 +   */
 +  receiveBlock(child, index, blockDef = this.getBlockDefForChild(child)) {
 +    const state = child.block.getState();
-+    const oldContentPath = child.getContentPath();
++    const id = child.id || uuidv4();
 +    const collapsed =
 +      child.toggleElement.getAttribute('aria-expanded') === 'false';
++
++    // Move the comments first, for the new fields to find them.
++    const commentApp = window.comments?.commentApp;
++    const oldContentPath = child.getContentPath();
++    const newContentPath = this._getChildContentPath(id);
++    const hasComments = commentApp && oldContentPath && newContentPath;
++    if (hasComments) commentApp.moveContentPath(oldContentPath, newContentPath);
 +
 +    // Both blocks have the same DOM ids: take the original out while creating the new one.
 +    const placeholder = document.createElement('div');
 +    child.element.replaceWith(placeholder);
++    const elements = Array.from(this.sequenceContainer.get(0).children);
 +    let newChild;
 +    try {
-+      newChild = this._insert(blockDef, state, child.id || uuidv4(), index, {
-+        collapsed,
-+      });
++      newChild = this._insert(blockDef, state, id, index, { collapsed });
++      // Fields that failed to render have no state.
++      newChild.block.getState();
++    } catch (error) {
++      this._undoInsert(index, newChild, elements);
++      if (hasComments)
++        commentApp.moveContentPath(newContentPath, oldContentPath);
++      throw error;
 +    } finally {
 +      placeholder.replaceWith(child.element);
 +    }
 +
-+    const newContentPath = newChild.getContentPath();
-+    if (oldContentPath && newContentPath) {
-+      window.comments?.commentApp?.moveContentPath(
-+        oldContentPath,
-+        newContentPath,
-+      );
-+    }
 +    child.sequence.deleteBlock(child.index);
++    // Unmount the editors of the original, which would still handle its comments.
++    child.element
++      .querySelectorAll('[data-draftail-editor-wrapper]')
++      .forEach((wrapper) => ReactDOM.unmountComponentAtNode(wrapper));
 +    // The server only needs to know that the original is deleted.
 +    child.element.replaceChildren(child.deletedInput.get(0));
 +    return newChild;
++  }
++
++  /** Restore the sequence after an insertion that failed, wherever it stopped. */
++  _undoInsert(index, child, elements) {
++    if (child) {
++      this.children.splice(index, 1);
++      this.inserters.splice(index + 1, 1);
++    }
++    Array.from(this.sequenceContainer.get(0).children)
++      .filter((element) => !elements.includes(element))
++      .forEach((element) => element.remove());
++    this.blockCounter -= 1;
++    this.countInput.val(this.blockCounter);
++    this.inserters.forEach((inserter, i) => inserter.setIndex(i));
++    this.children.forEach((sibling, i) => {
++      sibling.setIndex(i);
++      if (i === 0) sibling.disableMoveUp();
++      if (i === this.children.length - 1) sibling.disableMoveDown();
++    });
++    this.blockCountChanged();
 +  }
 +
    moveBlock(oldIndex, newIndex) {
@@ -339,10 +511,10 @@ index f47ecd3..3f4bba3 100644
      const inserterToMove = this.inserters[oldIndex];
 diff --git a/client/src/components/StreamField/blocks/BaseSequenceBlock.test.js b/client/src/components/StreamField/blocks/BaseSequenceBlock.test.js
 new file mode 100644
-index 0000000..2e567be
+index 0000000..ff045b1
 --- /dev/null
 +++ b/client/src/components/StreamField/blocks/BaseSequenceBlock.test.js
-@@ -0,0 +1,227 @@
+@@ -0,0 +1,326 @@
 +/* eslint-disable no-underscore-dangle */
 +import $ from 'jquery';
 +import { FieldBlockDefinition } from './FieldBlock';
@@ -421,9 +593,11 @@ index 0000000..2e567be
 +  beforeEach(() => {
 +    document.body.innerHTML = '';
 +    window.comments = {
-+      getContentPath: (element) => element.dataset.contentpath,
++      getContentPath: (element) =>
++        element.closest('[data-contentpath]')?.dataset.contentpath || '',
 +      commentApp: {
 +        moveContentPath: jest.fn(),
++        canMoveContentPath: jest.fn(() => true),
 +        invalidateContentPath: jest.fn(),
 +      },
 +    };
@@ -467,13 +641,22 @@ index 0000000..2e567be
 +  it('should move the comments of the block', () => {
 +    const source = stream('a', [field('text')], [item('1')]);
 +    const target = stream('b', [field('text')], []);
++    target.element.dataset.contentpath = 'b';
 +
 +    target.receiveBlock(source.children[0], 0);
 +
-+    expect(window.comments.commentApp.moveContentPath).toHaveBeenCalledWith(
-+      '1',
-+      '1',
-+    );
++    expect(window.comments.commentApp.moveContentPath.mock.calls).toEqual([
++      ['1', 'b.1'],
++    ]);
++  });
++
++  it('should refuse a block whose comments cannot follow', () => {
++    const source = stream('a', [field('text')], [item('1')]);
++    const target = stream('b', [field('text')], []);
++    const [child] = source.children;
++    expect(target._canReceiveComments(child)).toBe(true);
++    window.comments.commentApp.canMoveContentPath.mockReturnValue(false);
++    expect(target._canReceiveComments(child)).toBe(false);
 +  });
 +
 +  it('should keep a block collapsed', () => {
@@ -490,19 +673,56 @@ index 0000000..2e567be
 +    expect(titleElement.text()).toBe('value of 1');
 +  });
 +
-+  it('should keep the original if the block cannot be created', () => {
-+    const source = stream('a', [field('text')], [item('1')]);
-+    const target = stream('b', [field('text')], []);
-+    target._createChild = () => {
-+      throw new Error('broken');
++  describe('when the block cannot be created', () => {
++    const expectNothingChanged = (source, target) => {
++      const before = target.element.outerHTML;
++      const { blockCounter } = target;
++
++      expect(() => target.receiveBlock(source.children[0], 1)).toThrow();
++
++      expect(target.element.outerHTML).toBe(before);
++      expect(target.blockCounter).toBe(blockCounter);
++      expect(ids(target)).toEqual(['3', '4']);
++      expect(target.children.map(({ index }) => index)).toEqual([0, 1]);
++      expect(target.inserters.map(({ index }) => index)).toEqual([0, 1, 2]);
++      expect(ids(source)).toEqual(['1']);
++      expect(document.querySelector('[name="a-0-value"]').value).toBe(
++        'value of 1',
++      );
++      const { calls } = window.comments.commentApp.moveContentPath.mock;
++      expect(calls).toEqual([
++        ['1', 'b.1'],
++        ['b.1', '1'],
++      ]);
 +    };
++    let source;
++    let target;
++    let blockDef;
 +
-+    expect(() => target.receiveBlock(source.children[0], 0)).toThrow('broken');
++    beforeEach(() => {
++      source = stream('a', [field('text')], [item('1')]);
++      blockDef = field('text');
++      target = stream('b', [blockDef], [item('3'), item('4')]);
++      target.element.dataset.contentpath = 'b';
++    });
 +
-+    expect(ids(source)).toEqual(['1']);
-+    expect(document.querySelector('[name="a-0-value"]').value).toBe(
-+      'value of 1',
-+    );
++    it('should restore everything if a widget fails to render', () => {
++      const error = jest.spyOn(console, 'error').mockImplementation(() => {});
++      blockDef.widget = {
++        render() {
++          throw new Error('broken');
++        },
++      };
++      expectNothingChanged(source, target);
++      error.mockRestore();
++    });
++
++    it('should restore everything if the block itself fails to render', () => {
++      blockDef.render = () => {
++        throw new Error('broken');
++      };
++      expectNothingChanged(source, target);
++    });
 +  });
 +
 +  it('should show an error when there are too many blocks, as when adding one', () => {
@@ -542,6 +762,57 @@ index 0000000..2e567be
 +    ]);
 +  });
 +
++  it('should not guess the type of a ListBlock item', () => {
++    const [child] = list('a', field(''), [{ id: '1', value: 'one' }]).children;
++    const find = (...blockDefs) =>
++      stream('b', blockDefs, []).getBlockDefForChild(child)?.name;
++
++    expect(find(field('quote'), field('url', 'URLBlock'))).toBe('quote');
++    expect(find(field('quote'), field('heading'))).toBeUndefined();
++  });
++
++  it('should still reorder a block without a state among its siblings', () => {
++    const source = stream('a', [field('text')], [item('1'), item('2')]);
++    const target = stream('b', [field('text')], []);
++    const { onStart, onEnd } = source.sortable.options;
++    const [{ block, element }] = source.children;
++    block.widget.getState = () => {
++      throw new Error('not implemented');
++    };
++
++    onStart({ item: element });
++    expect(target._canReceiveDragged()).toBe(false);
++    onEnd({ to: source.sequenceContainer.get(0), newDraggableIndex: 1 });
++
++    expect(ids(source)).toEqual(['2', '1']);
++  });
++
++  it.each([
++    ['the drag is cancelled', { type: 'dragend' }, false],
++    ['the pointer left the sequence', { type: 'drop' }, true],
++  ])('should put the block back if %s', (_, originalEvent, leaves) => {
++    const source = stream('a', [field('text')], [item('1'), item('2')]);
++    const target = stream('b', [field('text')], []);
++    const { onStart, onEnd } = source.sortable.options;
++    const { element } = source.children[0];
++    const to = target.sequenceContainer.get(0);
++    const before = [...source.sequenceContainer.get(0).children];
++
++    onStart({ item: element });
++    to.append(element);
++    document.elementFromPoint = () => (leaves ? document.body : to);
++    document.body.dispatchEvent(
++      new MouseEvent('dragover', { clientX: 5, clientY: 5, bubbles: true }),
++    );
++    expect(element.classList.contains('c-sf-drop-cancelled')).toBe(leaves);
++    onEnd({ to, newDraggableIndex: 0, originalEvent });
++    delete document.elementFromPoint;
++
++    expect([...source.sequenceContainer.get(0).children]).toEqual(before);
++    expect(element.classList.contains('c-sf-drop-cancelled')).toBe(false);
++    expect(ids(target)).toEqual([]);
++  });
++
 +  it('should accept and move the block that is being dragged', () => {
 +    const source = stream('a', [field('text')], [item('1'), item('2')]);
 +    const target = stream('b', [field('text')], [item('3')]);
@@ -572,10 +843,10 @@ index 0000000..2e567be
 +});
 diff --git a/client/src/components/StreamField/blocks/compatibility.js b/client/src/components/StreamField/blocks/compatibility.js
 new file mode 100644
-index 0000000..0eec891
+index 0000000..b083756
 --- /dev/null
 +++ b/client/src/components/StreamField/blocks/compatibility.js
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,101 @@
 +/**
 + * Whether a rich text editor has all the formats of another one.
 + */
@@ -586,6 +857,28 @@ index 0000000..0eec891
 +      available.includes(type),
 +    );
 +  });
++
++/** The values that a widget made of options, radio buttons or checkboxes can take. */
++const getChoices = ({ html = '' } = {}) => {
++  const template = document.createElement('template');
++  template.innerHTML = html;
++  return Array.from(
++    template.content.querySelectorAll(
++      'option, [type="radio"], [type="checkbox"]',
++    ),
++    ({ value }) => value,
++  );
++};
++
++/** Whether the selected choices of a widget are available in another one. */
++const hasSelectedChoices = (source, target, state) => {
++  if (!source?.html || source.html === target?.html) return true;
++  const selected = [].concat(state ?? []);
++  const available = getChoices(target);
++  return getChoices(source)
++    .filter((value) => selected.includes(value))
++    .every((value) => available.includes(value));
++};
 +
 +/**
 + * Whether a block can be re-created from its state under another definition without losing
@@ -637,19 +930,30 @@ index 0000000..0eec891
 +
 +  // TypedTableBlock
 +  if (source.childBlockDefs) {
-+    const available = target.childBlockDefs.map(({ name }) => name);
-+    return (state?.columns || []).every(({ type }) => available.includes(type));
++    const find = (def, type) => def.childBlockDefs.find((c) => c.name === type);
++    return (state?.columns || []).every(({ type }, i) => {
++      const targetChild = find(target, type);
++      return (
++        !!targetChild &&
++        state.rows.every(({ values }) =>
++          isCompatible(find(source, type), targetChild, values[i]),
++        )
++      );
++    });
 +  }
 +
 +  // FieldBlock and StaticBlock
-+  return hasAllFormats(source.widget?.options, target.widget?.options);
++  return (
++    hasAllFormats(source.widget?.options, target.widget?.options) &&
++    hasSelectedChoices(source.widget, target.widget, state)
++  );
 +};
 diff --git a/client/src/components/StreamField/blocks/compatibility.test.js b/client/src/components/StreamField/blocks/compatibility.test.js
 new file mode 100644
-index 0000000..9ab8e98
+index 0000000..f424dfb
 --- /dev/null
 +++ b/client/src/components/StreamField/blocks/compatibility.test.js
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,136 @@
 +import { isCompatible } from './compatibility';
 +
 +const field = (name, blockClass = 'CharBlock', options = undefined) => ({
@@ -739,22 +1043,59 @@ index 0000000..9ab8e98
 +
 +  it('should compare the column types in use in a TypedTableBlock', () => {
 +    const source = table([field('a'), field('b')]);
-+    const target = table([field('a')]);
++    const target = table([field('a'), field('c')]);
++    const state = (type) => ({ columns: [{ type }], rows: [{ values: [''] }] });
 +    expect(isCompatible(source, target, null)).toBe(true);
-+    expect(isCompatible(source, target, { columns: [{ type: 'a' }] })).toBe(
-+      true,
-+    );
-+    expect(isCompatible(source, target, { columns: [{ type: 'b' }] })).toBe(
++    expect(isCompatible(source, target, state('a'))).toBe(true);
++    expect(isCompatible(source, target, state('b'))).toBe(false);
++    expect(
++      isCompatible(source, table([field('a', 'IntegerBlock')]), state('a')),
++    ).toBe(false);
++  });
++
++  it('should refuse a block if its selected choices are not available', () => {
++    const choice = (html) => ({
++      name: 'a',
++      meta: { blockClass: 'ChoiceBlock' },
++      widget: { html },
++    });
++    const select = (...values) =>
++      choice(
++        `<select>${values.map((v) => `<option value="${v}">`).join('')}</select>`,
++      );
++    const radio = (...values) =>
++      choice(values.map((v) => `<input type="radio" value="${v}">`).join(''));
++    const source = select('', 'red', 'blue');
++    expect(isCompatible(source, select('', 'red'), ['red'])).toBe(true);
++    expect(isCompatible(source, select('', 'red'), ['blue'])).toBe(false);
++    expect(isCompatible(source, select('', 'red'), ['red', 'blue'])).toBe(
 +      false,
 +    );
++    expect(isCompatible(source, select('red'), [''])).toBe(false);
++    expect(isCompatible(radio('red', 'blue'), radio('red'), 'blue')).toBe(
++      false,
++    );
++  });
++
++  it('should compare rich text block types and entities, and nested blocks', () => {
++    const rich = (kind, ...types) =>
++      field('a', 'RichTextBlock', { [kind]: types.map((type) => ({ type })) });
++    const empty = rich('inlineStyles');
++    expect(isCompatible(rich('blockTypes', 'h2'), empty, null)).toBe(false);
++    expect(isCompatible(rich('entityTypes', 'LINK'), empty, null)).toBe(false);
++    expect(
++      isCompatible(stream([field('a')]), stream([field('a', 'URLBlock')]), [
++        { type: 'a', value: '' },
++      ]),
++    ).toBe(false);
 +  });
 +});
 diff --git a/client/src/components/StreamField/scss/components/c-sf-drop-zone.scss b/client/src/components/StreamField/scss/components/c-sf-drop-zone.scss
 new file mode 100644
-index 0000000..1040ea7
+index 0000000..5159a28
 --- /dev/null
 +++ b/client/src/components/StreamField/scss/components/c-sf-drop-zone.scss
-@@ -0,0 +1,19 @@
+@@ -0,0 +1,24 @@
 +// While dragging a block: the sequences that accept it…
 +.c-sf-drop-zone,
 +// …and the collapsed blocks that have one inside, which expand on hover.
@@ -774,6 +1115,11 @@ index 0000000..1040ea7
 +  background-color: theme('colors.surface-button-outline-hover');
 +  border-radius: theme('borderRadius.sm');
 +}
++
++// The pointer left for a place that does not accept the block: dropping it changes nothing.
++.c-sf-drop-cancelled {
++  opacity: 0.4;
++}
 diff --git a/docs/releases/8.2.md b/docs/releases/8.2.md
 index 3e8019b..2bd4603 100644
 --- a/docs/releases/8.2.md
@@ -790,12 +1136,12 @@ index 3e8019b..2bd4603 100644
  
   * Add system check warning for child models with multiple `ParentalKey`s on `DraftStateMixin` models (Panos Dine)
 diff --git a/docs/topics/streamfield.md b/docs/topics/streamfield.md
-index 323201c..d5518bf 100644
+index 323201c..2488649 100644
 --- a/docs/topics/streamfield.md
 +++ b/docs/topics/streamfield.md
-@@ -418,6 +418,35 @@ class CommonContentBlock(blocks.StreamBlock):
- 
- (streamfield_per_block_templates)=
+@@ -416,6 +416,38 @@ class CommonContentBlock(blocks.StreamBlock):
+         }
+ ```
  
 +(streamfield_moving_blocks)=
 +
@@ -805,7 +1151,10 @@ index 323201c..d5518bf 100644
 +
 +-   A `StreamBlock` must have a child block with the same name and the same class. A `ListBlock` must have a child block of the same class.
 +-   The same applies to all the blocks it contains.
-+-   A `RichTextBlock` must support at least the same [features](rich_text_features).
++-   A `RichTextBlock` must support at least the same [features](rich_text_features), and a `ChoiceBlock` must have the selected choices.
++-   The comments of the block must be able to follow it. Comments aren't supported inside an `InlinePanel`, and users can't move each other's comments to another StreamField.
++
++An item of a `ListBlock` has no name, so a `StreamBlock` only accepts it if it has a single child block of its class.
 +
 +To let editors move blocks between the levels of a page, use the same block classes and names at each level:
 +
@@ -826,9 +1175,9 @@ index 323201c..d5518bf 100644
 +The ability to drag blocks between `StreamBlock`s and `ListBlock`s was added.
 +```
 +
- ## Per-block templates
+ (streamfield_per_block_templates)=
  
- By default, each block is rendered using simple, minimal HTML markup, or no markup at all. For example, a CharBlock value is rendered as plain text, while a ListBlock outputs its child blocks in a `<ul>` wrapper. To override this with your own custom HTML rendering, you can pass a `template` argument to the block, giving the filename of a template file to be rendered. This is particularly useful for custom block types derived from StructBlock:
+ ## Per-block templates
 diff --git a/wagtail/blocks/base.py b/wagtail/blocks/base.py
 index 582d351..1fde451 100644
 --- a/wagtail/blocks/base.py
@@ -873,14 +1222,14 @@ index d3392cf..e834f8b 100644
              "classname": block.meta.form_classname,
              "attrs": block.meta.form_attrs or {},
 diff --git a/wagtail/blocks/static_block.py b/wagtail/blocks/static_block.py
-index 0456fb9..3eef683 100644
+index 0456fb9..5e35782 100644
 --- a/wagtail/blocks/static_block.py
 +++ b/wagtail/blocks/static_block.py
 @@ -60,6 +60,7 @@ class StaticBlockAdapter(Adapter):
                  "label": block.label,
                  "description": block.get_description(),
                  "blockDefId": block.definition_prefix,
-+            "blockClass": block.class_path,
++                "blockClass": block.class_path,
                  "isPreviewable": block.is_previewable,
                  "attrs": block.meta.form_attrs or {},
              },

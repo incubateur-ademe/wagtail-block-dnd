@@ -19,3 +19,8 @@ one inside, which expand on hover. */
   background-color: var(--w-color-surface-button-outline-hover);
   border-radius: 0.1875rem;
 }
+
+/* The pointer left for a place that does not accept the block: dropping it changes nothing. */
+.c-sf-drop-cancelled {
+  opacity: 0.4;
+}
