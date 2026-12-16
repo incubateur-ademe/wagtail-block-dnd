@@ -109,8 +109,11 @@ def test_incompatible_places_are_refused(open_editor):
     columns = editor.container("body", "m1", "columns")
     for block_id in ("c1", "n1"):
         editor.grab(block_id)
+        assert editor.is_drop_zone(editor.container("body"))
+        assert not editor.is_drop_zone(columns)
         assert not editor.hover(columns, 0)
         editor.drop()
+        assert not editor.is_drop_zone(editor.container("body"))
 
 
 def test_names_and_labels_decide_between_blocks_of_the_same_class(open_editor):
@@ -185,6 +188,30 @@ def test_collapsed_block_opens_on_hover(open_editor):
     first, second = raw(editor.save().collapsed)
     assert first[2]["columns"] == []
     assert second[2]["columns"][0]["id"] == "t1"
+
+
+@pytest.mark.parametrize("height", [0.3, 0.5, 0.7])
+def test_collapsed_block_opens_wherever_the_pointer_rests_on_it(open_editor, height):
+    editor = open_editor(ArticlePage, body=[paragraph("p1"), multicolumns("m1")])
+    for block_id in ("p1", "m1"):
+        editor.block(block_id).locator("[data-panel-toggle]").first.click()
+    editor.grab("p1")
+    box = editor.block("m1").bounding_box()
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] * height
+    for step in range(12):
+        editor.page.mouse.move(x + step % 2 * 4, y)
+        editor.page.wait_for_timeout(60)
+    toggle = editor.block("m1").locator("[data-panel-toggle]").first
+    assert toggle.get_attribute("aria-expanded") == "true"
+    editor.drop()
+
+
+def test_drag_past_a_collapsed_block(open_editor):
+    editor = open_editor(ArticlePage, body=[paragraph("p1"), multicolumns("m1")])
+    for block_id in ("p1", "m1"):
+        editor.block(block_id).locator("[data-panel-toggle]").first.click()
+    editor.drag("p1", editor.container("body"), 1)
+    assert [i for _, i, _ in raw(editor.save().body)] == ["m1", "p1"]
 
 
 def test_text_is_not_lost_when_saving_right_after_a_move(open_editor):

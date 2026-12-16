@@ -9,6 +9,8 @@ Wagtail only lets a block move among its siblings
 the same handle moves a paragraph of the page body into a column, a card out of a grid, or a
 button from the hero to the body:
 
+- the places that accept the block are outlined, as well as the collapsed blocks that have one
+  inside;
 - blocks make room as you drag, as they already do among siblings;
 - resting on a collapsed block for half a second opens it;
 - comments follow the block, and so does its id.

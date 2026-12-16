@@ -161,6 +161,28 @@
     /** The sequence of each container element. */
     const sequences = new WeakMap();
 
+    const CONTAINERS =
+      '[data-streamfield-stream-container], [data-streamfield-list-container]';
+
+    /** Show all the sequences that accept the dragged block. */
+    const toggleDropZones = (isDragging) => {
+      document.querySelectorAll(CONTAINERS).forEach((container) => {
+        container.classList.toggle(
+          'c-sf-drop-zone',
+          isDragging && !!sequences.get(container)?._canReceiveDragged(),
+        );
+      });
+    };
+
+    /** Get the toggle of a collapsed block that has a place for the dragged block inside. */
+    const getExpandableToggle = (element) => {
+      const toggle = element?.querySelector('[data-panel-toggle]');
+      return toggle?.getAttribute('aria-expanded') === 'false' &&
+        element.querySelector('.c-sf-drop-zone')
+        ? toggle
+        : null;
+    };
+
     /**
      * While dragging, expand a collapsed block when the pointer rests on it, if the dragged
      * block has a place inside.
@@ -173,16 +195,8 @@
       clearTimeout(dragged.hovered?.timeout);
       dragged.hovered = { panel };
 
-      const toggle = panel?.querySelector('[data-panel-toggle]');
-      if (toggle?.getAttribute('aria-expanded') !== 'false') return;
-      const containers = panel.querySelectorAll(
-        '[data-streamfield-stream-container], [data-streamfield-list-container]',
-      );
-      if (
-        Array.from(containers).some((element) =>
-          sequences.get(element)?._canReceiveDragged(),
-        )
-      ) {
+      const toggle = getExpandableToggle(panel);
+      if (toggle) {
         // `toggleCollapsiblePanel` is not exposed, but Wagtail expands a panel on this event.
         const content = document.getElementById(toggle.getAttribute('aria-controls'));
         dragged.hovered.timeout = setTimeout(
@@ -213,14 +227,23 @@
           onStart: ({ item }) => {
             const child = this.children.find(({ element }) => element === item);
             dragged = { child, state: child.block.getState(), blockDefs: new Map() };
-            document.addEventListener('dragover', expandOnHover);
-            document.addEventListener('pointermove', expandOnHover);
+            toggleDropZones(true);
+            // Capture these events, as Sortable stops their propagation.
+            document.addEventListener('dragover', expandOnHover, true);
+            document.addEventListener('pointermove', expandOnHover, true);
+          },
+          onMove: ({ related }, { clientY }) => {
+            if (!getExpandableToggle(related)) return true;
+            // Keep the middle of the block to rest on it: only swap close to its edges.
+            const { top, height } = related.getBoundingClientRect();
+            return Math.abs((clientY - top) / height - 0.5) > 0.25;
           },
           onEnd: ({ to, newDraggableIndex }) => {
             const { child, hovered } = dragged;
             clearTimeout(hovered?.timeout);
-            document.removeEventListener('dragover', expandOnHover);
-            document.removeEventListener('pointermove', expandOnHover);
+            toggleDropZones(false);
+            document.removeEventListener('dragover', expandOnHover, true);
+            document.removeEventListener('pointermove', expandOnHover, true);
 
             if (to === container) {
               this.moveBlock(child.index, newDraggableIndex);

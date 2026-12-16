@@ -30,6 +30,7 @@ def add_media(adapter_class):
         return wagtail_media(self) + forms.Media(
             # Wagtail's script is named again to keep ours after it once media are merged.
             js=[*wagtail_media(self)._js, "wagtail_block_dnd/block-dnd.js"],
+            css={"all": ["wagtail_block_dnd/block-dnd.css"]},
         )
 
     adapter_class.media = cached_property(media)

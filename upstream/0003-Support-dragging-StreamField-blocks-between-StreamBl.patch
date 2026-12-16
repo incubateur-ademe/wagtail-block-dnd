@@ -11,10 +11,12 @@ See #8339 and #9757.
  CHANGELOG.txt                                 |   1 +
  client/src/components/CommentApp/main.test.ts |  27 +++
  client/src/components/CommentApp/main.tsx     |  23 ++
- .../StreamField/blocks/BaseSequenceBlock.js   | 151 +++++++++++-
- .../blocks/BaseSequenceBlock.test.js          | 224 ++++++++++++++++++
+ .../components/StreamField/StreamField.scss   |   1 +
+ .../StreamField/blocks/BaseSequenceBlock.js   | 174 +++++++++++++-
+ .../blocks/BaseSequenceBlock.test.js          | 227 ++++++++++++++++++
  .../StreamField/blocks/compatibility.js       |  68 ++++++
  .../StreamField/blocks/compatibility.test.js  |  99 ++++++++
+ .../scss/components/c-sf-drop-zone.scss       |  19 ++
  docs/releases/8.2.md                          |   4 +
  docs/topics/streamfield.md                    |  29 +++
  wagtail/blocks/base.py                        |   8 +
@@ -27,12 +29,13 @@ See #8339 and #9757.
  wagtail/contrib/typed_table_block/blocks.py   |   1 +
  wagtail/contrib/typed_table_block/tests.py    |   1 +
  wagtail/snippets/tests/test_chooser_block.py  |   2 +
- wagtail/tests/test_blocks.py                  |  40 ++++
- 20 files changed, 678 insertions(+), 6 deletions(-)
+ wagtail/tests/test_blocks.py                  |  40 +++
+ 22 files changed, 724 insertions(+), 6 deletions(-)
  create mode 100644 client/src/components/CommentApp/main.test.ts
  create mode 100644 client/src/components/StreamField/blocks/BaseSequenceBlock.test.js
  create mode 100644 client/src/components/StreamField/blocks/compatibility.js
  create mode 100644 client/src/components/StreamField/blocks/compatibility.test.js
+ create mode 100644 client/src/components/StreamField/scss/components/c-sf-drop-zone.scss
 
 diff --git a/CHANGELOG.txt b/CHANGELOG.txt
 index cd8f5d6..e30116c 100644
@@ -113,8 +116,18 @@ index 6ff978c..dcdb227 100644
    loadData(
      {
        comments: initialComments,
+diff --git a/client/src/components/StreamField/StreamField.scss b/client/src/components/StreamField/StreamField.scss
+index 784db5d..baedd72 100644
+--- a/client/src/components/StreamField/StreamField.scss
++++ b/client/src/components/StreamField/StreamField.scss
+@@ -1,4 +1,5 @@
+ @use 'scss/components/c-sf-add-button';
++@use 'scss/components/c-sf-drop-zone';
+ 
+ .c-sf-block__title {
+   @apply w-help-text;
 diff --git a/client/src/components/StreamField/blocks/BaseSequenceBlock.js b/client/src/components/StreamField/blocks/BaseSequenceBlock.js
-index f47ecd3..3aab983 100644
+index f47ecd3..3f4bba3 100644
 --- a/client/src/components/StreamField/blocks/BaseSequenceBlock.js
 +++ b/client/src/components/StreamField/blocks/BaseSequenceBlock.js
 @@ -19,6 +19,13 @@ import {
@@ -131,12 +144,34 @@ index f47ecd3..3aab983 100644
  
  export class BaseSequenceChild extends EventTarget {
    constructor(
-@@ -303,6 +310,38 @@ export class BaseInsertionControl {
+@@ -303,6 +310,52 @@ export class BaseInsertionControl {
    }
  }
  
 +/** The sequence of each container element. */
 +const sequences = new WeakMap();
++
++const CONTAINERS =
++  '[data-streamfield-stream-container], [data-streamfield-list-container]';
++
++/** Show all the sequences that accept the dragged block. */
++const toggleDropZones = (isDragging) => {
++  document.querySelectorAll(CONTAINERS).forEach((container) => {
++    container.classList.toggle(
++      'c-sf-drop-zone',
++      isDragging && !!sequences.get(container)?._canReceiveDragged(),
++    );
++  });
++};
++
++/** Get the toggle of a collapsed block that has a place for the dragged block inside. */
++const getExpandableToggle = (element) => {
++  const toggle = element?.querySelector('[data-panel-toggle]');
++  return toggle?.getAttribute('aria-expanded') === 'false' &&
++    element.querySelector('.c-sf-drop-zone')
++    ? toggle
++    : null;
++};
 +
 +/**
 + * While dragging, expand a collapsed block when the pointer rests on it, if the dragged
@@ -150,16 +185,8 @@ index f47ecd3..3aab983 100644
 +  clearTimeout(dragged.hovered?.timeout);
 +  dragged.hovered = { panel };
 +
-+  const toggle = panel?.querySelector('[data-panel-toggle]');
-+  if (toggle?.getAttribute('aria-expanded') !== 'false') return;
-+  const containers = panel.querySelectorAll(
-+    '[data-streamfield-stream-container], [data-streamfield-list-container]',
-+  );
-+  if (
-+    Array.from(containers).some((element) =>
-+      sequences.get(element)?._canReceiveDragged(),
-+    )
-+  ) {
++  const toggle = getExpandableToggle(panel);
++  if (toggle) {
 +    dragged.hovered.timeout = setTimeout(
 +      () => toggleCollapsiblePanel(toggle, true),
 +      EXPAND_DELAY,
@@ -170,7 +197,7 @@ index f47ecd3..3aab983 100644
  export class BaseSequenceBlock {
    /* eslint-disable @typescript-eslint/no-unused-vars */
    _createChild(
-@@ -473,17 +512,49 @@ export class BaseSequenceBlock {
+@@ -473,17 +526,58 @@ export class BaseSequenceBlock {
    }
  
    initDragNDrop() {
@@ -201,14 +228,23 @@ index f47ecd3..3aab983 100644
 +          state: child.block.getState(),
 +          blockDefs: new Map(),
 +        };
-+        document.addEventListener('dragover', expandOnHover);
-+        document.addEventListener('pointermove', expandOnHover);
++        toggleDropZones(true);
++        // Capture these events, as Sortable stops their propagation.
++        document.addEventListener('dragover', expandOnHover, true);
++        document.addEventListener('pointermove', expandOnHover, true);
++      },
++      onMove: ({ related }, { clientY }) => {
++        if (!getExpandableToggle(related)) return true;
++        // Keep the middle of the block to rest on it: only swap close to its edges.
++        const { top, height } = related.getBoundingClientRect();
++        return Math.abs((clientY - top) / height - 0.5) > 0.25;
 +      },
 +      onEnd: ({ to, newDraggableIndex }) => {
 +        const { child, hovered } = dragged;
 +        clearTimeout(hovered?.timeout);
-+        document.removeEventListener('dragover', expandOnHover);
-+        document.removeEventListener('pointermove', expandOnHover);
++        toggleDropZones(false);
++        document.removeEventListener('dragover', expandOnHover, true);
++        document.removeEventListener('pointermove', expandOnHover, true);
 +
 +        if (to === container) {
 +          this.moveBlock(child.index, newDraggableIndex);
@@ -226,7 +262,7 @@ index f47ecd3..3aab983 100644
        },
        setData: (dataTransfer) => {
          dataTransfer.setData('application/vnd.wagtail.type', 'sf-block');
-@@ -491,6 +562,74 @@ export class BaseSequenceBlock {
+@@ -491,6 +585,74 @@ export class BaseSequenceBlock {
      });
    }
  
@@ -303,10 +339,10 @@ index f47ecd3..3aab983 100644
      const inserterToMove = this.inserters[oldIndex];
 diff --git a/client/src/components/StreamField/blocks/BaseSequenceBlock.test.js b/client/src/components/StreamField/blocks/BaseSequenceBlock.test.js
 new file mode 100644
-index 0000000..da4164e
+index 0000000..2e567be
 --- /dev/null
 +++ b/client/src/components/StreamField/blocks/BaseSequenceBlock.test.js
-@@ -0,0 +1,224 @@
+@@ -0,0 +1,227 @@
 +/* eslint-disable no-underscore-dangle */
 +import $ from 'jquery';
 +import { FieldBlockDefinition } from './FieldBlock';
@@ -520,6 +556,8 @@ index 0000000..da4164e
 +    onStart({ item: element });
 +    expect(accepts(target)).toBe(true);
 +    expect(accepts(other)).toBe(false);
++    const getZones = () => [...document.querySelectorAll('.c-sf-drop-zone')];
++    expect(getZones()).toEqual([source.sequenceContainer.get(0), to]);
 +
 +    // Sortable moves the element before the event.
 +    to.append(element);
@@ -528,6 +566,7 @@ index 0000000..da4164e
 +    expect(ids(source)).toEqual(['1']);
 +    expect(ids(target)).toEqual(['3', '2']);
 +    expect(source.element.contains(element)).toBe(true);
++    expect(getZones()).toEqual([]);
 +    expect(accepts(target)).toBe(false);
 +  });
 +});
@@ -710,6 +749,31 @@ index 0000000..9ab8e98
 +    );
 +  });
 +});
+diff --git a/client/src/components/StreamField/scss/components/c-sf-drop-zone.scss b/client/src/components/StreamField/scss/components/c-sf-drop-zone.scss
+new file mode 100644
+index 0000000..1040ea7
+--- /dev/null
++++ b/client/src/components/StreamField/scss/components/c-sf-drop-zone.scss
+@@ -0,0 +1,19 @@
++// While dragging a block: the sequences that accept it…
++.c-sf-drop-zone,
++// …and the collapsed blocks that have one inside, which expand on hover.
++.w-panel:has(> [hidden] .c-sf-drop-zone) > .w-panel__header {
++  outline: 1px dashed theme('colors.border-button-outline-default');
++  border-radius: theme('borderRadius.sm');
++}
++
++// The sequence that the block is over.
++.c-sf-drop-zone:has(> .sortable-ghost) {
++  outline-style: solid;
++}
++
++// The dragged block, where it will land.
++.c-sf-drop-zone > .sortable-ghost {
++  outline: 2px solid theme('colors.border-button-outline-default');
++  background-color: theme('colors.surface-button-outline-hover');
++  border-radius: theme('borderRadius.sm');
++}
 diff --git a/docs/releases/8.2.md b/docs/releases/8.2.md
 index 3e8019b..2bd4603 100644
 --- a/docs/releases/8.2.md

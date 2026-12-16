@@ -81,6 +81,10 @@ class Editor:
             self.page.wait_for_timeout(250)  # Sortable's animation
         return self.ghost_position(container) == index
 
+    def is_drop_zone(self, container):
+        """Whether a sequence is shown as accepting the dragged block."""
+        return "c-sf-drop-zone" in (container.get_attribute("class") or "")
+
     def drop(self):
         self.page.mouse.up()
         self.page.wait_for_selector(".sortable-ghost", state="detached")

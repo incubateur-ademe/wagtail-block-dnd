@@ -1,0 +1,21 @@
+/* Same as c-sf-drop-zone.scss in upstream/. */
+
+/* While dragging a block: the sequences that accept it, and the collapsed blocks that have
+one inside, which expand on hover. */
+.c-sf-drop-zone,
+.w-panel:has(> [hidden] .c-sf-drop-zone) > .w-panel__header {
+  outline: 1px dashed var(--w-color-border-button-outline-default);
+  border-radius: 0.1875rem;
+}
+
+/* The sequence that the block is over. */
+.c-sf-drop-zone:has(> .sortable-ghost) {
+  outline-style: solid;
+}
+
+/* The dragged block, where it will land. */
+.c-sf-drop-zone > .sortable-ghost {
+  outline: 2px solid var(--w-color-border-button-outline-default);
+  background-color: var(--w-color-surface-button-outline-hover);
+  border-radius: 0.1875rem;
+}
