@@ -1,94 +1,49 @@
 # wagtail-block-dnd
 
-Drag a StreamField block into any compatible parent block, or another StreamField, of the
-Wagtail admin. Made for [Sites Conformes](https://github.com/numerique-gouv/sites-conformes),
-works with any Wagtail site.
+Drag a StreamField block into another compatible parent block or StreamField: a paragraph into
+a column, a card out of a grid. Wagtail only moves blocks among their siblings
+([wagtail#8339](https://github.com/wagtail/wagtail/issues/8339)). Made for
+[Sites Conformes](https://github.com/numerique-gouv/sites-conformes), works with any Wagtail
+7.4+ site.
 
-Wagtail only lets a block move among its siblings
-([wagtail/wagtail#8339](https://github.com/wagtail/wagtail/issues/8339)). With this package,
-the same handle moves a paragraph of the page body into a column, a card out of a grid, or a
-button from the hero to a list of buttons in the body:
-
-- the places that accept the block are outlined, as well as the collapsed blocks that have one
-  inside;
-- blocks make room as you drag, as they already do among siblings;
-- resting on a collapsed block for half a second opens it;
-- comments follow the block, and so does its id;
-- pressing <kbd>Esc</kbd> leaves the block in its parent. So does dropping it over a place that
-  does not accept it: it fades to show it. Among its siblings, it keeps its new position, as in
-  Wagtail.
-
-It is a backport of a change written for Wagtail itself, see [upstream/](upstream/README.md).
-
-## Where a block can go
-
-Wherever nothing would be lost:
-
-- the target has a block with the **same name and the same Python class**, and so does
-  everything inside the dragged block. The items of a list have no name: only their class
-  matters;
-- if no block has the same name, one with the **same class and the same label** will do.
-  Sites Conformes' rich text is a `paragraph` in the page body and a `text` in a column, and
-  editors see "Texte riche" in both;
-- a rich text block only goes where its editor has at least the same formats, and a choice
-  block where its selected choices exist;
-- an item of a list only goes into a stream that has a single block of its class;
-- its comments must be able to follow: Wagtail has none inside an inline panel, and does not let
-  users move each other's comments to another field.
-
-Above `max_num` or `block_counts`, Wagtail shows its usual error, as when adding a block.
-
-A vertical card (item grid, columns) and a horizontal card (page body) are two different
-blocks in Sites Conformes: one cannot be dropped in place of the other.
+While dragging, the places that accept the block are outlined, and collapsed blocks open when
+you rest on them. Comments and the block's id follow it. <kbd>Esc</kbd>, or dropping where the
+block is refused, leaves it in its parent.
 
 ## Install
 
-The package is not on PyPI yet: install it from a checkout.
-
 ```sh
-uv add ../wagtail-block-dnd
+uv add git+https://github.com/incubateur-ademe/wagtail-block-dnd
 ```
 
-```python
-INSTALLED_APPS = [
-    "wagtail_block_dnd",
-    # …
-]
-```
+Add `"wagtail_block_dnd"` to `INSTALLED_APPS`. No migration, no setting.
 
-No migration, no setting. Requires Wagtail 7.4 or later.
+## Where a block can go
+
+Only where nothing would be lost: the target must have a block of the **same Python class**
+with the **same name**, or, failing that, the only one with the **same label** (Sites
+Conformes' "Texte riche" is a `paragraph` in the body and a `text` in a column). The same
+applies to everything inside the block. A rich text block also needs the same formats, and a
+choice block its selected choice. Above `max_num`, Wagtail shows its usual error.
 
 ## Limits
 
-- Moves are within one edit form. To copy a block to another page, see
-  [wagtail-block-clipboard](https://github.com/incubateur-ademe/wagtail-block-clipboard);
-  both packages can be installed together.
-- The page types of a chooser, or limits such as `max_length`, are not compared: the validation
-  on save reports a value the target does not accept.
-- Wagtail's autosave can miss a move, with or without this package, when another autosave is
-  running at that moment. Save before leaving the page.
-- There is no keyboard equivalent for moving a block to another parent yet. Wagtail's "Move
-  up" and "Move down" buttons still work among siblings.
-- With touch, the page does not scroll by itself while dragging, as in Wagtail.
-- When a tall open block moves, the blocks around it shift: check the highlighted place before
-  dropping it, or collapse it first.
-- Validation errors shown on a block disappear when it moves, until the next save.
+- Within one page. To copy between pages, see
+  [wagtail-block-clipboard](https://github.com/incubateur-ademe/wagtail-block-clipboard).
+- No keyboard alternative yet.
+- Save before leaving: Wagtail's autosave can miss a move, with or without this package.
 
-## How it hooks into Wagtail
+## How it works
 
-Wagtail has no extension point for this. `block-dnd.js` adds to the class behind `StreamBlock`
-and `ListBlock` the methods of the upstream change, under the same names, and `apps.py` adds
-each block's Python class to what the admin receives (`meta.blockClass`). Both rely on Wagtail
-internals: the tests drive a real browser, run them before a Wagtail upgrade.
-
-On a Wagtail that has the upstream change, the package detects it and only keeps the rule on
-labels.
+It backports a change proposed to Wagtail, see [upstream/](upstream/README.md), and patches
+Wagtail internals: run the browser tests before upgrading Wagtail. Once Wagtail has the change,
+the package only adds the label rule.
 
 ## Development
 
 ```sh
 just install
 just test
-just test-sites-conformes  # the same moves in the published Sites Conformes
-just demo                  # http://localhost:8000/admin/, admin / admin
+just test-sites-conformes
+just demo  # http://localhost:8000/admin/, admin / admin
 ```
