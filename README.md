@@ -13,7 +13,7 @@ block is refused, leaves it in its parent.
 ## Install
 
 ```sh
-uv add git+https://github.com/incubateur-ademe/wagtail-block-dnd
+uv add wagtail-block-dnd
 ```
 
 Add `"wagtail_block_dnd"` to `INSTALLED_APPS`. No migration, no setting.
