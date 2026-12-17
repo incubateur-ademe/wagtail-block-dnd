@@ -1,49 +1,64 @@
 # wagtail-block-dnd
 
-Drag a StreamField block into another compatible parent block or StreamField: a paragraph into
-a column, a card out of a grid. Wagtail only moves blocks among their siblings
-([wagtail#8339](https://github.com/wagtail/wagtail/issues/8339)). Made for
-[Sites Conformes](https://github.com/numerique-gouv/sites-conformes), works with any Wagtail
-7.4+ site.
+Wagtail lets you drag a StreamField block up and down among its siblings, but not into another
+block ([wagtail#8339](https://github.com/wagtail/wagtail/issues/8339)). This package allows it,
+for example to move a paragraph from the page body into a column.
 
-While dragging, the places that accept the block are outlined, and collapsed blocks open when
-you rest on them. Comments and the block's id follow it. <kbd>Esc</kbd>, or dropping where the
-block is refused, leaves it in its parent.
+We built it for [Sites Conformes](https://github.com/numerique-gouv/sites-conformes), the French
+government's Wagtail-based site builder, but it works on any Wagtail 7.4+ site.
 
-## Install
+While you drag, places that will accept the block get a dashed outline. Hovering over a
+collapsed block for half a second expands it so you can drop inside. If you press Esc, or let go
+somewhere the block isn't allowed, it goes back to where it was. The block keeps its id and any
+Wagtail comments attached to it.
+
+## Installation
 
 ```sh
 uv add wagtail-block-dnd
 ```
 
-Add `"wagtail_block_dnd"` to `INSTALLED_APPS`. No migration, no setting.
+and add `"wagtail_block_dnd"` to `INSTALLED_APPS`. There are no migrations or settings.
 
-## Where a block can go
+## Which blocks go where
 
-Only where nothing would be lost: the target must have a block of the **same Python class**
-with the **same name**, or, failing that, the only one with the **same label** (Sites
-Conformes' "Texte riche" is a `paragraph` in the body and a `text` in a column). The same
-applies to everything inside the block. A rich text block also needs the same formats, and a
-choice block its selected choice. Above `max_num`, Wagtail shows its usual error.
+A block is only accepted where none of its content would be lost. It can be dropped into a
+StreamBlock or ListBlock that has a child block of the same Python class with the same block
+name. If there's no such child, we compare labels: if exactly one child block has the same class
+and label, that one is used. (In Sites Conformes, rich text is called `paragraph` in the page
+body and `text` in columns, but both are labelled "Texte riche", so this is what makes moving
+text into a column work.)
 
-## Limits
+Nested blocks are checked the same way. Rich text can't go to an editor with fewer features
+(bold, links, headings…) than the one it comes from, and a choice block can't go somewhere its
+current value isn't one of the choices. If the target is already full (`max_num`), the block is
+added anyway and Wagtail shows the same error as when you add one too many.
 
-- Within one page. To copy between pages, see
-  [wagtail-block-clipboard](https://github.com/incubateur-ademe/wagtail-block-clipboard).
-- No keyboard alternative yet.
-- Save before leaving: Wagtail's autosave can miss a move, with or without this package.
+## Limitations
+
+- You can't move blocks between pages, only inside the page you're editing.
+- There's no keyboard alternative yet.
+- Wagtail's autosave occasionally doesn't pick up a reordering. That's a Wagtail bug and happens
+  without this package as well, so save manually before you leave the page.
 
 ## How it works
 
-It backports a change proposed to Wagtail, see [upstream/](upstream/README.md), and patches
-Wagtail internals: run the browser tests before upgrading Wagtail. Once Wagtail has the change,
-the package only adds the label rule.
+Wagtail doesn't provide a hook for this, so the package patches parts of the StreamField admin
+JavaScript. We've written the same change as a patch against Wagtail itself, see
+[upstream/](https://github.com/incubateur-ademe/wagtail-block-dnd/tree/main/upstream). If a
+later Wagtail release includes it, the package detects it, drops its own copy of the change and
+only adds the label comparison.
+
+Since we depend on Wagtail internals, clone this repository and run `just test` (browser tests
+with Playwright) against a new Wagtail version before upgrading.
 
 ## Development
 
+You'll need [uv](https://docs.astral.sh/uv/) and [just](https://just.systems/).
+
 ```sh
-just install
+just install               # dependencies and the Playwright browser
 just test
-just test-sites-conformes
-just demo  # http://localhost:8000/admin/, admin / admin
+just test-sites-conformes  # same tests against the published Sites Conformes
+just demo                  # http://localhost:8000/admin/ (admin / admin)
 ```
