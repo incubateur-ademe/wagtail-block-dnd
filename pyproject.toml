@@ -1,6 +1,6 @@
 [project]
 name = "wagtail-block-dnd"
-version = "0.1.1"
+version = "0.1.2"
 description = "Drag StreamField blocks into any compatible parent block or StreamField of the Wagtail admin. Made for Sites Conformes."
 readme = "README.md"
 license = "MIT"
