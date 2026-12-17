@@ -1,0 +1,55 @@
+# Publishes to PyPI when a GitHub release is published, with trusted publishing (no token).
+# See https://packaging.python.org/en/latest/guides/publishing-package-distribution-releases-using-github-actions-ci-cd-workflows/
+name: Publish to PyPI
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+    permissions:
+      contents: read
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: false # prevent cache poisoning
+      - run: uv build --verbose
+      - name: Check that the wheel holds the static files
+        run: >-
+          uv run --isolated --no-project --with dist/*.whl python -c
+          "import importlib.resources as r;
+          f = r.files('wagtail_block_dnd');
+          assert all((f / p).is_file() for p in ('static/wagtail_block_dnd/block-dnd.js', 'static/wagtail_block_dnd/block-dnd.css'));
+          assert not (f / 'test').exists()"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: ./dist
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # required for trusted publishing
+    environment: pypi
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          print-hash: true

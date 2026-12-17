@@ -9,5 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Drag a StreamField block into any compatible StreamBlock or ListBlock of the form.
+- Drag a StreamField block into any compatible StreamBlock or ListBlock of the form, with
+  outlined drop places and collapsed blocks opening on hover.
+- Blocks only go where nothing would be lost: same Python class and name (or label), rich text
+  formats, selected choices, and comments that can follow.
+- Comments and block ids follow the moved block.
 - Fix Wagtail moving the wrong block when dragging after a deletion.
