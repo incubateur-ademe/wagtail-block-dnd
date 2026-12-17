@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Rewrite the README.
+- Fix the copyright holder in the license.
+
 ## [0.1.1] - 2026-12-17
 
 ### Changed
